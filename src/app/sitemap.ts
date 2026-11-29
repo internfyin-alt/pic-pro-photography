@@ -4,5 +4,6 @@ import { publicSiteOrigin } from '@/lib/site-origin';
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const origin = publicSiteOrigin();
-  return origin ? publicPagePaths.map(path => ({ url: new URL(path, origin).href })) : [];
+  return origin ? [...publicPagePaths, '/photography-videography-patna']
+    .map(path => ({ url: new URL(path, origin).href })) : [];
 }
