@@ -102,20 +102,29 @@ export async function processNextPhoto(db: PhotoDb, eventId?: string) {
   return true;
 }
 
-async function checkSelfie(client: RekognitionClient, Image: { Bytes: Uint8Array }) {
-  const detected = await client.send(new DetectFacesCommand({ Image })).catch((error: unknown) => {
+export async function prepareRegistrationSelfie(selfie: ArrayBuffer) {
+  const maxStoredBytes = 1024 * 1024;
+  const detailed = await imageBytes(selfie, 1280);
+  const bytes = detailed.length > maxStoredBytes ? await imageBytes(selfie, 960) : detailed;
+  if (bytes.length > maxStoredBytes) throw new PhotoError('Choose a smaller selfie.');
+
+  const client = recognition();
+  let faceCount: number;
+  try {
+    const detected = await client.send(new DetectFacesCommand({ Image: { Bytes: bytes } }));
+    faceCount = detected.FaceDetails?.length ?? 0;
+  } catch (error) {
     console.error('Guest selfie verification failed:', error instanceof Error ? error.name : 'Unknown');
     throw new PhotoError('Selfie verification is temporarily unavailable. Please contact your photographer.', 503);
-  });
-  if (detected.FaceDetails?.length !== 1) {
-    throw new PhotoError('Use a clear selfie with exactly one face.');
+  } finally {
+    client.destroy();
   }
-}
-
-export async function prepareRegistrationSelfie(selfie: ArrayBuffer) {
-  const bytes = await imageBytes(selfie, 960);
-  if (bytes.length > 1024 * 1024) throw new PhotoError('Choose a smaller selfie.');
-  await checkSelfie(recognition(), { Bytes: bytes });
+  if (faceCount === 0) {
+    throw new PhotoError('We couldn’t find a face. Move closer, face the camera and try again in brighter light.');
+  }
+  if (faceCount > 1) {
+    throw new PhotoError('We found more than one face. Retake your selfie with only you in the frame, away from other people or photos.');
+  }
   return bytes;
 }
 

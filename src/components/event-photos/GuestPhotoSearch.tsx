@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { consentVersion, guestAccessKeyPattern, guestRegistrationDays, maxSelfieBytes, photoMimeTypes, whatsappConsentVersion } from '@/lib/event-photos/constants';
 import { photoMessage, photoRequest, startDownload } from '@/lib/event-photos/client';
 import styles from '@/app/photo-sharing/sharing.module.css';
+import GuestSelfie from './GuestSelfie';
 
 type Result = {
   status: 'found';
@@ -39,7 +40,7 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
   token: string; downloadsEnabled: boolean; whatsappEnabled: boolean;
 }) {
   const endpoint = '/api/event-guest/' + token;
-  const [selfie, setSelfie] = useState<File>();
+  const [selfie, setSelfie] = useState<Blob>();
   const [result, setResult] = useState<Result>();
   const [personalLink, setPersonalLink] = useState<string>();
   const [linkExpiresAt, setLinkExpiresAt] = useState<string>();
@@ -96,15 +97,17 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
       if (!busy) setStatus('Take a selfie first.');
       return;
     }
-    const file = selfie;
     const form = new FormData(event.currentTarget);
     void run(async () => {
-      let photo;
-      try {
-        photo = await prepareSelfie(file);
-      } catch (error) {
-        if (!photoMimeTypes.includes(file.type) || file.size > maxSelfieBytes) throw error;
-        photo = file;
+      let photo = selfie;
+      if (selfie instanceof File) {
+        try {
+          photo = await prepareSelfie(selfie);
+        } catch {
+          if (!photoMimeTypes.includes(selfie.type) || selfie.size > maxSelfieBytes) {
+            throw new Error('Choose a readable JPG, PNG or WebP selfie under 3 MB, or take a new selfie.');
+          }
+        }
       }
       form.set('selfie', photo, 'selfie.' + (photo.type === 'image/png' ? 'png' : photo.type === 'image/webp' ? 'webp' : 'jpg'));
       const registration = await photoRequest<{ accessKey: string; expiresAt: string }>(endpoint, 'POST', form);
@@ -114,8 +117,9 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
       setSelfie(undefined);
       try {
         await findMatches(registration.accessKey);
+        setStatus('Selfie verified. Your registration is complete.');
       } catch {
-        setStatus('Your registration was saved. Use Check for photos to try the search again.');
+        setStatus('Selfie verified and registration saved. Use Check for photos to try the search again.');
       }
     });
   }
@@ -196,14 +200,14 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
         <input name="whatsappConsent" value={whatsappConsentVersion} type="checkbox" disabled={busy} />
         This is my WhatsApp number. Send me one private photo link when my matches are ready. Include your country code, for example +91.
       </label>}
-      <fieldset className={styles.stack}>
-        <legend>Selfie</legend>
-        <label><span>Take a selfie</span><input type="file" className="field" accept="image/*" capture="user" onChange={event => setSelfie(event.currentTarget.files?.[0])} disabled={busy} /></label>
-        {selfie && <small>Selected: {selfie.name}</small>}
-      </fieldset>
+      <GuestSelfie disabled={busy} onSelect={photo => {
+        setSelfie(photo);
+        setStatus('');
+      }} />
       <p>Use a clear selfie with one face. PIC PRO keeps your registration and selfie private for {guestRegistrationDays} days and uses Amazon Rekognition to check for matching event photos. You can delete your registration from your personal link. Face matching can include incorrect results.</p>
       <label className={styles.check}><input required name="consent" value={consentVersion} type="checkbox" disabled={busy} />I am using my own selfie and consent to storing my registration and processing my selfie for this event.</label>
-      <button type="submit" className={styles.primary} disabled={busy}>{busy ? 'Registering…' : 'Register for photos'}</button>
+      <button type="submit" className={styles.primary} disabled={busy}>{busy ? 'Checking selfie and registering…' : 'Verify selfie and register'}</button>
+      <p className={styles.registrationStatus} role="status">{status}</p>
     </form>}
     {personalLink && <section className={styles.card + ' ' + styles.stack}>
       <h2>Your personal photo link</h2>
@@ -244,7 +248,7 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
         </article>)}</div>
       </>}
     </section>}
-    <p className={styles.status} role="status">{status}</p>
+    {personalLink && <p className={styles.status} role="status">{status}</p>}
     <dialog ref={dialog} className={styles.dialog} onClose={() => setPreview(undefined)}>
       <form method="dialog"><button className={styles.secondary}>Close preview</button></form>
       {preview && <img src={preview.url} alt={preview.name} className={styles.preview} referrerPolicy="no-referrer" />}

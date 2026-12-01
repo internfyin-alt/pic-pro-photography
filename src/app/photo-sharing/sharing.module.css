@@ -65,6 +65,33 @@
 .qr { display: block; width: min(100%, 220px); height: auto; margin: 12px 0; }
 .check { display: flex !important; align-items: flex-start; gap: 9px; line-height: 1.5; }
 .check input { margin-top: 5px; }
+.selfieLegend { font-weight: 700; margin-bottom: 10px; }
+.selfiePanel {
+  display: grid; justify-items: center; gap: 14px;
+  min-width: 0; padding: clamp(12px, 4vw, 22px);
+  border: 1px solid var(--line); border-radius: 10px; text-align: center;
+}
+.selfieCircle {
+  position: relative; display: grid; place-items: center;
+  width: min(100%, 240px); aspect-ratio: 1; overflow: hidden;
+  border: 2px solid var(--champagne); border-radius: 50%;
+  background: #11100f; color: var(--champagne);
+}
+.selfieCircle video, .selfieCircle img {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+}
+.selfieCircle .selfieUploadPreview { object-fit: contain; }
+.selfieMirror { transform: scaleX(-1); }
+.selfieGuide {
+  position: absolute; inset: 14% 23% 17%;
+  border: 1px dashed #ffefda; border-radius: 50%;
+  box-shadow: 0 0 0 1px #1119; pointer-events: none;
+}
+.selfieHint { margin: 0; }
+.selfieActions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.selfieFile { width: min(100%, 320px); text-align: start; }
+.registrationStatus { margin: 0; }
+.registrationStatus:empty { height: 0; margin-top: -16px; }
 .directoryList { margin-top: 28px; }
 .directoryCard { display: grid; align-content: space-between; justify-items: start; gap: 16px; min-width: 0; }
 .directoryCard h2 { font-size: clamp(22px, 3vw, 29px); line-height: 1.15; margin: 9px 0 6px; overflow-wrap: anywhere; }
