@@ -211,8 +211,8 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
       <h2>Register for your event photos</h2>
       <p>Save your personal link and return after the photographer uploads the photos.</p>
       <label><span>Full name</span><input name="name" className="field" autoComplete="name" maxLength={100} required disabled={busy} /></label>
-      <label><span>WhatsApp number</span><input name="phone" type="tel" className="field" autoComplete="tel" maxLength={24} required disabled={busy} /></label>
-      {whatsappEnabled && <p>Include your country code, for example +91. By registering, you’re asking PIC PRO to send a private WhatsApp link to this number when your matching photos are ready.</p>}
+      <label><span>WhatsApp number</span><input name="phone" type="tel" className="field" autoComplete="tel" defaultValue="+91 " maxLength={24} required disabled={busy} /></label>
+      {whatsappEnabled && <p>Enter your number after +91, or change the country code if needed. By registering, you’re asking PIC PRO to send a private WhatsApp link to this number when your matching photos are ready.</p>}
       <GuestSelfie disabled={busy} onSelect={photo => {
         setSelfie(photo);
         setStatus('');
