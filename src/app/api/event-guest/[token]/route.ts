@@ -2,7 +2,7 @@ import { after } from 'next/server';
 import { z } from 'zod';
 import { consentVersion, guestRegistrationDays, guestSessionMinutes, maxSelfieBytes, originalBucket, photoMimeTypes, whatsappConsentVersion } from '@/lib/event-photos/constants';
 import { prepareRegistrationSelfie, readyGuestMatches } from '@/lib/event-photos/recognition';
-import { guestRegistrationHash, sendPendingWhatsApp, whatsappNotificationsEnabled } from '@/lib/event-photos/whatsapp';
+import { guestRegistrationHash, sendPendingWhatsApp, whatsappGuestLinksEnabled, whatsappNotificationsEnabled } from '@/lib/event-photos/whatsapp';
 import {
   audit, dbRequired, dbResult, hashToken, photoDb, PhotoError, photoFailure, photoJson, previewPath, secretToken,
   sharedEvent, signedPhoto, type EventPhoto, type PhotoDb, validToken,
@@ -18,12 +18,14 @@ const guestAction = z.discriminatedUnion('action', [
   z.object({ action: z.literal('clear'), session: z.string() }),
   z.object({ action: z.literal('find'), accessKey: z.string() }),
   z.object({ action: z.literal('forget'), accessKey: z.string() }),
+  z.object({ action: z.literal('whatsapp-opt-in'), accessKey: z.string(), phone: z.string().trim().max(24) }),
 ]);
 
 const guestName = z.string().trim().min(1).max(100);
 
 const guestPhone = z.string().trim().max(24).regex(/^\+?[\d ()-]+$/)
   .refine(phone => /^\d{7,15}$/.test(phone.replace(/\D/g, '')));
+const internationalPhone = /^\+[1-9]\d{6,14}$/;
 
 const legacyRegistrationColumn = /null value in column "(?:location|relationship)"/i;
 
@@ -50,10 +52,10 @@ async function register(request: Request, token: string, db: PhotoDb) {
   if (!phone.success) throw new PhotoError('Enter a valid WhatsApp number.');
   const notify = form.get('whatsappConsent') === whatsappConsentVersion;
   const whatsappPhone = phone.data.replace(/[\s()-]/g, '');
-  if (notify && !/^[+][1-9]\d{6,14}$/.test(whatsappPhone)) {
+  if (notify && !internationalPhone.test(whatsappPhone)) {
     throw new PhotoError('Enter your WhatsApp number with a + and country code to get an alert.');
   }
-  if (notify && !whatsappNotificationsEnabled()) {
+  if (notify && !whatsappGuestLinksEnabled()) {
     throw new PhotoError('WhatsApp alerts are temporarily unavailable. Uncheck the alert to continue.');
   }
   if (!(selfie instanceof File) || selfie.size === 0 || selfie.size > maxSelfieBytes || !photoMimeTypes.includes(selfie.type)) {
@@ -79,19 +81,48 @@ async function register(request: Request, token: string, db: PhotoDb) {
     console.error('Guest registration insert failed:', saved.error.code);
     throw new PhotoError('We could not save your registration. Please try again later.', 502);
   }
-  if (notify) after(() => sendPendingWhatsApp(db, Date.now() + 8_000, current.id));
+  if (notify && whatsappNotificationsEnabled()) after(() => sendPendingWhatsApp(db, Date.now() + 8_000, current.id));
   return photoJson({ accessKey, expiresAt }, 201);
+}
+
+async function optInToWhatsApp(db: PhotoDb, token: string, registrationHash: string, inputPhone: string) {
+  if (!whatsappGuestLinksEnabled()) throw new PhotoError('WhatsApp messages are temporarily unavailable.', 503);
+  const phone = inputPhone.replace(/[\s()-]/g, '');
+  if (!internationalPhone.test(phone)) throw new PhotoError('Enter your WhatsApp number with a + and country code.');
+  const event = await sharedEvent(db, token);
+  await limit(db, 'guest-whatsapp-opt-in:' + registrationHash, 1, 5);
+  const registration = dbResult(await db.from('photo_guest_registrations').select('phone,whatsapp_opted_in_at')
+    .eq('event_id', event.id).eq('token_hash', registrationHash).gt('expires_at', new Date().toISOString()).maybeSingle());
+  if (!registration) throw new PhotoError('This personal link has expired or was removed.', 404);
+  const saved = registration.phone.replace(/[\s()-]/g, '');
+  const registeredNumber = /^\d{10}$/.test(saved) ? '+91' + saved : '+' + saved.replace(/^\+/, '');
+  if (phone !== registeredNumber) throw new PhotoError('Enter the same WhatsApp number you used to register, including its country code.');
+  if (registration.whatsapp_opted_in_at) return photoJson({ optedIn: true });
+
+  const now = new Date().toISOString();
+  const updated = dbResult(await db.from('photo_guest_registrations').update({
+    phone, whatsapp_opted_in_at: now, whatsapp_next_attempt_at: now,
+  }).eq('event_id', event.id).eq('token_hash', registrationHash).gt('expires_at', now)
+    .is('whatsapp_opted_in_at', null).select('token_hash').maybeSingle());
+  if (!updated) throw new PhotoError('Your registration changed. Reopen your personal link and check your WhatsApp status.', 409);
+  if (whatsappNotificationsEnabled()) after(() => sendPendingWhatsApp(db, Date.now() + 8_000, event.id));
+  return photoJson({ optedIn: true });
 }
 
 async function find(db: PhotoDb, token: string, registrationHash: string) {
   const event = await sharedEvent(db, token);
-  const registration = dbResult(await db.from('photo_guest_registrations').select('expires_at')
+  const registrations = db.from('photo_guest_registrations');
+  const query = whatsappGuestLinksEnabled()
+    ? registrations.select('expires_at,whatsapp_opted_in_at')
+    : registrations.select('expires_at');
+  const registration = dbResult(await query
     .eq('event_id', event.id).eq('token_hash', registrationHash).gt('expires_at', new Date().toISOString()).maybeSingle());
   if (!registration) throw new PhotoError('This personal link has expired or was removed. Scan the event QR to register again.', 404);
+  const whatsappOptedIn = 'whatsapp_opted_in_at' in registration && !!registration.whatsapp_opted_in_at;
   await limit(db, 'registered-guest:' + registrationHash, 1, 5);
   await limit(db, 'event:' + event.id, 1, 120);
   const ready = dbRequired(await db.from('event_photos').select('id').eq('event_id', event.id).eq('status', 'ready').limit(1));
-  if (!ready.length) return photoJson({ status: 'waiting', registrationExpiresAt: registration.expires_at });
+  if (!ready.length) return photoJson({ status: 'waiting', registrationExpiresAt: registration.expires_at, whatsappOptedIn });
 
   const saved = dbResult(await db.from('photo_guest_registrations').select('selfie_jpeg')
     .eq('event_id', event.id).eq('token_hash', registrationHash).gt('expires_at', new Date().toISOString()).maybeSingle());
@@ -112,7 +143,7 @@ async function find(db: PhotoDb, token: string, registrationHash: string) {
     .createSignedUrls(photos.map(photo => previewPath(photo.storage_path)), 60)) : [];
   const urls = new Map(previews.map(preview => [preview.path, preview.signedUrl]));
   return photoJson({
-    status: 'found', session, expiresAt, registrationExpiresAt: registration.expires_at,
+    status: 'found', session, expiresAt, registrationExpiresAt: registration.expires_at, whatsappOptedIn,
     photos: photos.map(photo => ({ id: photo.id, name: photo.file_name, size: photo.byte_size, previewUrl: urls.get(previewPath(photo.storage_path)) })),
   });
 }
@@ -125,10 +156,11 @@ export async function POST(request: Request, { params }: Context) {
     const parsed = guestAction.safeParse(await request.json());
     if (!parsed.success) throw new PhotoError('Invalid request.');
     const input = parsed.data;
-    if (input.action === 'find' || input.action === 'forget') {
+    if (input.action === 'find' || input.action === 'forget' || input.action === 'whatsapp-opt-in') {
       const registrationHash = guestRegistrationHash(token, input.accessKey);
       if (!registrationHash) throw new PhotoError('Invalid personal link.');
       if (input.action === 'find') return await find(db, token, registrationHash);
+      if (input.action === 'whatsapp-opt-in') return await optInToWhatsApp(db, token, registrationHash, input.phone);
       const event = dbResult(await db.from('photo_events').select('id').eq('share_token', token).maybeSingle());
       if (event) dbResult(await db.from('photo_guest_registrations').delete()
         .eq('token_hash', registrationHash).eq('event_id', event.id));

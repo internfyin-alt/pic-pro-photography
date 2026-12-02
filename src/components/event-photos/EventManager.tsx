@@ -2,17 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
-import { Camera, ImagePlus, Images, Link2, ScanFace, Settings2, ShieldCheck } from 'lucide-react';
+import { Camera, ImagePlus, Images, Link2, MessageCircle, ScanFace, Settings2, ShieldCheck } from 'lucide-react';
 import { eventTypes, maxPhotoBytes, originalBucket, photoMimeTypes, photoPageSize, photoReviewFilters, type PhotoReviewFilter } from '@/lib/event-photos/constants';
 import { photoMessage, photoRequest, startDownload } from '@/lib/event-photos/client';
 import styles from '@/app/photo-sharing/sharing.module.css';
 import studio from '@/app/photo-sharing/studio/Studio.module.css';
 import GallerySettings, { readGallerySettings, type GallerySettingsValues } from './GallerySettings';
+import GuestMessages from './GuestMessages';
 
 const sections = [
   { id: 'photos', label: 'Photos', icon: Images },
   { id: 'details', label: 'Basic details', icon: Settings2 },
   { id: 'sharing', label: 'Share links & QR code', icon: Link2 },
+  { id: 'messages', label: 'WhatsApp messages', icon: MessageCircle },
   { id: 'access', label: 'Access details', icon: ShieldCheck },
   { id: 'faces', label: 'Face search', icon: ScanFace },
 ] as const;
@@ -62,8 +64,9 @@ export default function EventManager({
   const currentSelection = useRef(selection);
   const { page, filter } = selection;
   const hash = useSyncExternalStore(subscribeToHash, getHash, () => '');
-  const section = sections.find(({ id }) => hash === '#studio-' + id)?.id
-    ?? sections.find(({ id }) => id === initialSection)?.id ?? 'photos';
+  const availableSections = sections.filter(({ id }) => id !== 'messages' || !admin);
+  const section = availableSections.find(({ id }) => hash === '#studio-' + id)?.id
+    ?? availableSections.find(({ id }) => id === initialSection)?.id ?? 'photos';
 
   const refresh = useCallback(async (selected: PhotoSelection) => {
     const query = new URLSearchParams({ page: String(selected.page), filter: selected.filter });
@@ -236,7 +239,7 @@ export default function EventManager({
           {cover ? <img src={cover} alt="" referrerPolicy="no-referrer" /> : <Camera size={37} aria-hidden="true" />}
         </div>
         <nav aria-label="Event sections">
-          {sections.map(({ id, label, icon: Icon }) => <a key={id} href={'#studio-' + id}
+          {availableSections.map(({ id, label, icon: Icon }) => <a key={id} href={'#studio-' + id}
             aria-current={section === id ? 'location' : undefined}><Icon size={18} aria-hidden="true" />{label}</a>)}
         </nav>
       </aside>
@@ -304,6 +307,10 @@ export default function EventManager({
             </div>
           </details>}
         </section>
+        {!admin && <section id="studio-messages" className={studio.eventSection} hidden={section !== 'messages'}>
+          {section === 'messages' && <GuestMessages eventId={id} sharingEnabled={enabled && gallerySettings.faceSearchEnabled}
+            downloadsEnabled={gallerySettings.guestDownloadsEnabled} />}
+        </section>}
         <section id="studio-details" className={studio.eventSection} hidden={section !== 'details'}>
           <h2>Basic details</h2>
           <form onSubmit={saveDetails} className={styles.stack}>

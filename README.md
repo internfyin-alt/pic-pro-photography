@@ -58,7 +58,13 @@ The existing site links to `/photo-sharing`, with photographer registration, a s
 
 Guest QR codes use the public HTTPS URL from `NEXT_PUBLIC_SITE_URL` or, if that value is missing or local, Vercel's `VERCEL_PROJECT_PRODUCTION_URL`. After correcting the domain and redeploying, download a fresh QR from the same event. Previously downloaded QR images keep the link they were generated with.
 
-### WhatsApp photo notifications
+### Manual WhatsApp photo messages
+
+1. Apply [the WhatsApp notifications migration](supabase/migrations/202611260009_guest_whatsapp_notifications.sql) if it is pending. Set `NEXT_PUBLIC_SITE_URL` to the live HTTPS site and `WHATSAPP_LINK_SECRET` to a private signing secret of at least 32 characters in the production environment. Generate it with `node -p "require('node:crypto').randomBytes(32).toString('hex')"` and redeploy. Keep the same signing secret so issued links continue working. Manual sending works without Meta API credentials.
+2. Guests enter their WhatsApp number with a country code and opt in during registration or from their existing private photo link. In Studio, open the gallery, turn on guest sharing and face search, and enable guest downloads if guests should be able to save photos. The WhatsApp panel lists all active registrations and shows which guests have opted in.
+3. After uploading and indexing the event photos, open **WhatsApp messages** in the gallery. Select **Prepare message** for a guest. When matches are ready, select **Open WhatsApp**, review the draft in your business account, and tap **Send**. You can also copy the draft and paste it into the guest's chat.
+
+### Automatic WhatsApp photo notifications
 
 PIC PRO sends alerts through the [WhatsApp Cloud API](https://developers.facebook.com/documentation/business-messaging/whatsapp/overview/). You can skip **Configure Webhooks** for this outbound flow. Its **Callback URL** and **Verify token** are for receiving messages and delivery updates.
 

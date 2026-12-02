@@ -14,7 +14,7 @@ type Result = {
   photos: { id: string; name: string; size: number; previewUrl?: string }[];
 };
 type DownloadFile = { id: string; name: string; url: string };
-type MatchStatus = Result | { status: 'waiting'; registrationExpiresAt: string };
+type MatchStatus = (Result | { status: 'waiting'; registrationExpiresAt: string }) & { whatsappOptedIn: boolean };
 
 async function prepareSelfie(file: File) {
   const image = await createImageBitmap(file);
@@ -45,6 +45,7 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
   const [personalLink, setPersonalLink] = useState<string>();
   const [linkExpiresAt, setLinkExpiresAt] = useState<string>();
   const [loadingLink, setLoadingLink] = useState(true);
+  const [whatsappOptedIn, setWhatsAppOptedIn] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [status, setStatus] = useState('');
@@ -74,6 +75,7 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
   const findMatches = useCallback(async (accessKey: string) => {
     const matches = await photoRequest<MatchStatus>(endpoint, 'POST', { action: 'find', accessKey });
     setLinkExpiresAt(matches.registrationExpiresAt);
+    setWhatsAppOptedIn(matches.whatsappOptedIn);
     setWaiting(matches.status === 'waiting');
     setResult(matches.status === 'found' ? matches : undefined);
     setExpired(false);
@@ -114,6 +116,7 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
       window.history.replaceState(null, '', '#access=' + registration.accessKey);
       setPersonalLink(registration.accessKey);
       setLinkExpiresAt(registration.expiresAt);
+      setWhatsAppOptedIn(form.get('whatsappConsent') === whatsappConsentVersion);
       setSelfie(undefined);
       try {
         await findMatches(registration.accessKey);
@@ -121,6 +124,17 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
       } catch {
         setStatus('Selfie verified and registration saved. Use Check for photos to try the search again.');
       }
+    });
+  }
+
+  function requestWhatsApp(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!personalLink || busy) return;
+    const phone = new FormData(event.currentTarget).get('phone');
+    void run(async () => {
+      await photoRequest(endpoint, 'POST', { action: 'whatsapp-opt-in', accessKey: personalLink, phone });
+      setWhatsAppOptedIn(true);
+      setStatus('Your WhatsApp request was saved.');
     });
   }
 
@@ -132,6 +146,7 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
       dialog.current?.close();
       setPersonalLink(undefined);
       setLinkExpiresAt(undefined);
+      setWhatsAppOptedIn(false);
       setResult(undefined);
       setWaiting(false);
       setExpired(false);
@@ -198,7 +213,7 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
       <label><span>WhatsApp number</span><input name="phone" type="tel" className="field" autoComplete="tel" maxLength={24} required disabled={busy} /></label>
       {whatsappEnabled && <label className={styles.check}>
         <input name="whatsappConsent" value={whatsappConsentVersion} type="checkbox" disabled={busy} />
-        This is my WhatsApp number. Send me one private photo link when my matches are ready. Include your country code, for example +91.
+        This is my WhatsApp number. Send me a private photo link on WhatsApp when my matches are ready. Include your country code, for example +91.
       </label>}
       <GuestSelfie disabled={busy} onSelect={photo => {
         setSelfie(photo);
@@ -222,6 +237,15 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
         <button className={styles.primary} type="button" disabled={busy} onClick={() => void run(() => findMatches(personalLink))}>{busy ? 'Please wait…' : 'Check for photos'}</button>
         <button className={styles.secondary} type="button" disabled={busy} onClick={forget}>Delete registration</button>
       </div>
+      {whatsappEnabled && (whatsappOptedIn ? <p>WhatsApp photo link requested.</p> : <details className={styles.disclosure}>
+        <summary>Get my photo link on WhatsApp</summary>
+        <form onSubmit={requestWhatsApp} className={styles.stack}>
+          <p>Enter the number you registered with, including the country code. You’re asking PIC PRO to message you a private link when your matching photos are ready.</p>
+          <label><span>WhatsApp number</span><input name="phone" type="tel" className="field" autoComplete="tel"
+            placeholder="+91" maxLength={24} required disabled={busy} /></label>
+          <button className={styles.secondary} type="submit" disabled={busy}>Request WhatsApp photo link</button>
+        </form>
+      </details>)}
     </section>}
     {result && <section>
       <div className={styles.toolbar}>

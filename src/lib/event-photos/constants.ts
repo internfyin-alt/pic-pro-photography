@@ -10,6 +10,7 @@ export const guestRegistrationDays = 30;
 export const guestSessionMinutes = 30;
 export const maxGuestMatches = 100;
 export const photoPageSize = 50;
+export const guestMessagePageSize = 25;
 export const photoReviewFilters = [
   { value: 'all', label: 'All photos' },
   { value: 'ready', label: 'Indexed' },

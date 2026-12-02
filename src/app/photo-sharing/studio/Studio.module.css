@@ -407,6 +407,13 @@
 .eventManager .eventSection h2 { font-size: clamp(1.25rem, 2.5vw, 1.65rem); font-weight: 700; }
 .eventSectionHeader { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .eventSectionHeader h2 { margin-inline-end: auto; }
+.messageGuests { display: grid; gap: 12px; list-style: none; margin: 0; padding: 0; }
+.messageGuests > li { min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+.messageGuestRow { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.messageGuestRow > div { min-width: 0; overflow-wrap: anywhere; }
+.messageGuestRow small { display: block; margin-top: 4px; }
+.messageDraft { display: grid; gap: 12px; border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
+.messageDraft p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .eventEmpty { display: grid; place-content: center; justify-items: center; gap: 15px; min-height: clamp(280px, 53vh, 540px); text-align: center; }
 .eventEmpty p { font-size: .875rem; }
 .eventEmptyIcon { display: grid; place-items: center; width: 62px; height: 62px; border-radius: 15px; color: var(--studio-accent); background: var(--studio-accent-bg); }

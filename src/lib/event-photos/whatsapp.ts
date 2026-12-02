@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { publicSiteOrigin } from '../site-origin';
 import { readyGuestMatches } from './recognition';
 import { dbResult, hashToken, sharedEvent, validToken, type PhotoDb } from './server';
+import { guestSharePath } from './share-url';
 
 const templateName = 'picpro_photos_ready';
 const signedAccessKey = /^[a-f0-9]{128}$/;
@@ -12,12 +13,22 @@ function linkSecret() {
   return secret && secret.length >= 32 ? secret : undefined;
 }
 
+function guestLinkConfig() {
+  const secret = linkSecret();
+  const origin = publicSiteOrigin();
+  if (secret && origin) return { secret, origin };
+}
+
+export function whatsappGuestLinksEnabled() {
+  return Boolean(guestLinkConfig());
+}
+
 function whatsappConfig() {
   const accessToken = process.env.WHATSAPP_ACCESS_TOKEN;
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  const secret = linkSecret();
-  if (accessToken && phoneNumberId && /^\d+$/.test(phoneNumberId) && secret && publicSiteOrigin()) {
-    return { accessToken, phoneNumberId, secret };
+  const config = guestLinkConfig();
+  if (accessToken && phoneNumberId && /^\d+$/.test(phoneNumberId) && config) {
+    return { accessToken, phoneNumberId, secret: config.secret };
   }
 }
 
@@ -27,6 +38,18 @@ export function whatsappNotificationsEnabled() {
 
 function whatsappSignature(secret: string, eventToken: string, registrationHash: string) {
   return createHmac('sha256', secret).update('picpro-whatsapp-guest:' + eventToken + ':' + registrationHash).digest('hex');
+}
+
+function signedGuestAccessKey(secret: string, eventToken: string, registrationHash: string) {
+  return registrationHash + whatsappSignature(secret, eventToken, registrationHash);
+}
+
+export function manualGuestPhotoLink(eventToken: string, registrationHash: string) {
+  const config = guestLinkConfig();
+  if (!config) return;
+  const url = new URL(guestSharePath(eventToken), config.origin);
+  url.hash = 'access=' + signedGuestAccessKey(config.secret, eventToken, registrationHash);
+  return url.href;
 }
 
 export function guestRegistrationHash(eventToken: string, accessKey: string) {
@@ -52,7 +75,7 @@ type Notification = {
 type WhatsAppConfig = NonNullable<ReturnType<typeof whatsappConfig>>;
 
 async function sendWhatsApp(config: WhatsAppConfig, job: Notification) {
-  const accessKey = job.token_hash + whatsappSignature(config.secret, job.share_token, job.token_hash);
+  const accessKey = signedGuestAccessKey(config.secret, job.share_token, job.token_hash);
   const response = await fetch('https://graph.facebook.com/v27.0/' + config.phoneNumberId + '/messages', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + config.accessToken, 'Content-Type': 'application/json' },
