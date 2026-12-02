@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Camera, ImagePlus, Images, Link2, MessageCircle, ScanFace, Settings2, ShieldCheck } from 'lucide-react';
 import { eventTypes, maxPhotoBytes, originalBucket, photoMimeTypes, photoPageSize, photoReviewFilters, type PhotoReviewFilter } from '@/lib/event-photos/constants';
 import { photoMessage, photoRequest, startDownload } from '@/lib/event-photos/client';
+import { createPhotoOptimizer } from '@/lib/event-photos/lossless-upload';
 import styles from '@/app/photo-sharing/sharing.module.css';
 import studio from '@/app/photo-sharing/studio/Studio.module.css';
 import GallerySettings, { readGallerySettings, type GallerySettingsValues } from './GallerySettings';
@@ -58,6 +59,7 @@ export default function EventManager({
   const [selection, setSelection] = useState<PhotoSelection>({ page: 0, filter: 'all' });
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
+  const [compressPhotos, setCompressPhotos] = useState(false);
   const [preview, setPreview] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -130,28 +132,49 @@ export default function EventManager({
         auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
       });
       const uploads = selectPhotos(0, 'all');
-      for (const [index, file] of files.entries()) {
+      const optimizer = compressPhotos ? createPhotoOptimizer() : undefined;
+      let completed = 0;
+      let bytesSaved = 0;
+      const progress = () => setStatus((compressPhotos ? 'Preparing and uploading' : 'Uploading') +
+        ' photos (' + completed + ' of ' + files.length + ' complete)…');
+
+      async function uploadPhoto(file: File) {
         let reservation: { id: string; path: string; token: string } | undefined;
         let stored = false;
-        setStatus('Uploading ' + (index + 1) + ' of ' + files.length + '…');
         try {
           if (!file.size || file.size > maxPhotoBytes || !photoMimeTypes.includes(file.type)) {
             throw new Error('Choose JPG, PNG or WebP up to 25 MB.');
           }
-          const upload = await photoRequest<{ id: string; path: string; token: string }>(api, 'POST', { action: 'reserve', name: file.name, size: file.size, type: file.type });
+          const photo = optimizer ? await optimizer.optimize(file) : file;
+          const upload = await photoRequest<{ id: string; path: string; token: string }>(api, 'POST', { action: 'reserve', name: photo.name, size: photo.size, type: photo.type });
           reservation = upload;
-          const { error } = await client.storage.from(originalBucket).uploadToSignedUrl(upload.path, upload.token, file, { cacheControl: '60' });
+          const { error } = await client.storage.from(originalBucket).uploadToSignedUrl(upload.path, upload.token, photo, { cacheControl: '60' });
           if (error) throw new Error('Storage did not accept the upload.');
           stored = true;
           await photoRequest(api, 'POST', { action: 'finish', photoId: upload.id });
           uploaded++;
+          bytesSaved += file.size - photo.size;
         } catch (error) {
           failures.push(file.name + ' — ' + photoMessage(error));
           if (reservation && !stored) await photoRequest(api, 'POST', { action: 'remove', photoId: reservation.id }).catch(() => {});
+        } finally {
+          completed++;
+          progress();
         }
       }
+      progress();
+      try {
+        const batchSize = optimizer ? 2 : 1;
+        for (let index = 0; index < files.length; index += batchSize) {
+          await Promise.all(files.slice(index, index + batchSize).map(uploadPhoto));
+        }
+      } finally {
+        optimizer?.close();
+      }
       await refresh(uploads);
-      const summary = uploaded + ' uploaded.' + (failures.length ? ' ' + failures.join(' ') : '');
+      const savings = bytesSaved ? ' Saved ' + (bytesSaved >= 1024 * 1024
+        ? (bytesSaved / (1024 * 1024)).toFixed(1) + ' MB' : Math.max(1, Math.round(bytesSaved / 1024)) + ' KB') + '.' : '';
+      const summary = uploaded + ' uploaded.' + savings + (failures.length ? ' ' + failures.join(' ') : '');
       setStatus(summary + (uploaded ? ' Indexing faces…' : ''));
       if (uploaded) {
         try {
@@ -224,6 +247,12 @@ export default function EventManager({
   const addPhotos = <button type="button" className={studio.primary} onClick={() => fileInput.current?.click()} disabled={busy}>
     <ImagePlus size={19} aria-hidden="true" /> Add Photos
   </button>;
+  const uploadOption = <label className={styles.check}>
+    <input type="checkbox" checked={compressPhotos} disabled={busy} onChange={event => setCompressPhotos(event.currentTarget.checked)} />
+    <span><strong>Compress before upload (lossless)</strong><br />
+      <small>Reduces JPEG and PNG file sizes when possible while keeping full resolution and image quality.</small>
+    </span>
+  </label>;
   const empty = filter === 'all' && page === 0 && !list.total;
   const photoListMessage = listState === 'loading' ? 'Loading photos'
     : listState === 'failed' ? 'Photos unavailable'
@@ -249,6 +278,7 @@ export default function EventManager({
           {empty ? <div className={studio.eventEmpty}>
             <span className={studio.eventEmptyIcon}><Images size={30} aria-hidden="true" /></span>
             <h2>{photoListMessage}</h2>
+            {uploadOption}
             {addPhotos}
             <p>JPG, PNG or WebP · Up to 25 MB each</p>
           </div> : <>
@@ -257,6 +287,7 @@ export default function EventManager({
               {list.pending > 0 && <button type="button" disabled={busy} className={styles.secondary} onClick={() => void operate(processQueue)}>Process pending photos ({list.pending})</button>}
               {addPhotos}
             </div>
+            {uploadOption}
             <label className={styles.photoFilter}><span>Indexing status</span>
               <select className="field" value={filter} disabled={busy}
                 onChange={event => selectPhotos(0, event.currentTarget.value as PhotoReviewFilter)}>
