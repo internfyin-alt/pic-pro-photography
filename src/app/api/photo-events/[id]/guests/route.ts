@@ -63,7 +63,7 @@ export async function POST(request: Request, context: Context) {
     const indexed = dbRequired(await db.from('event_photos').select('id').eq('event_id', event.id)
       .eq('status', 'ready').gt('face_count', 0).limit(1));
     if (!indexed.length) throw new PhotoError('Upload photos and wait for face indexing to finish.', 409);
-    const matches = await readyGuestMatches(db, event.id, guest.selfie_jpeg, AbortSignal.timeout(10_000));
+    const matches = await readyGuestMatches(db, event.id, guest.selfie_jpeg, AbortSignal.timeout(10_000), true);
     if (!matches.length) throw new PhotoError('No matching photos are ready for this guest yet.', 409);
 
     const [current, active] = await Promise.all([

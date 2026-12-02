@@ -43,13 +43,23 @@ export default function GuestMessages({ eventId, sharingEnabled, downloadsEnable
     setRefresh(value => value + 1);
   }
 
-  async function prepare(guest: Guest) {
+  async function openWhatsApp(guest: Guest) {
+    const chat = window.open('about:blank', '_blank');
+    if (chat) {
+      chat.opener = null;
+      chat.document.title = 'Opening WhatsApp';
+      chat.document.body.textContent = 'Checking for matching photos…';
+    }
     setPreparing(guest.id);
     setDraft(undefined);
     setStatus('');
     try {
-      setDraft(await photoRequest<Draft>(endpoint, 'POST', { id: guest.id }));
+      const message = await photoRequest<Draft>(endpoint, 'POST', { id: guest.id });
+      setDraft(message);
+      if (chat && !chat.closed) chat.location.replace(message.whatsappUrl);
+      else setStatus('Your message is ready. Select Open WhatsApp below to open the chat.');
     } catch (error) {
+      chat?.close();
       setStatus(guest.name + ' — ' + photoMessage(error));
     } finally {
       setPreparing(undefined);
@@ -61,24 +71,24 @@ export default function GuestMessages({ eventId, sharingEnabled, downloadsEnable
       <h2>WhatsApp messages</h2>
       <button type="button" className={styles.secondary} disabled={loading || !!preparing} onClick={() => load(0)}>Refresh guests</button>
     </div>
-    <p>Prepare a private link for a guest, then open WhatsApp and tap Send from your business account.</p>
+    <p>Click WhatsApp guest to check their matches and open their chat. Review the private photo link and tap Send from your business account.</p>
     {!sharingEnabled && <p><a href="#studio-sharing">Turn on guest sharing</a> to prepare messages.</p>}
     {!downloadsEnabled && <p>Guests can view their matches. Enable downloads in <a href="#studio-details">Basic details</a> to let them save photos.</p>}
     {loading && <p role="status">Loading guests…</p>}
     {status && <p role="status">{status}</p>}
     {list && !list.messagingConfigured && <p>Set WHATSAPP_LINK_SECRET and the public HTTPS site URL to enable WhatsApp messages.</p>}
     {list && !list.guests.length && <p>{page ? 'There are no active registrations on this page.' : 'No guests have registered for this gallery yet.'}</p>}
-    {list?.guests.some(guest => !guest.optedIn) && <p>Guests marked <strong>Opt-in needed</strong> can request a WhatsApp message from their personal photo link.</p>}
+    {list?.guests.some(guest => !guest.optedIn) && <p>Guests who registered without requesting WhatsApp delivery can request it from their personal photo link.</p>}
     {list && list.total > 0 && <>
       <ul className={studio.messageGuests}>
         {list.guests.map(guest => <li key={guest.id}>
           <div className={studio.messageGuestRow}>
             <div><strong>{guest.name}</strong><small>{guest.optedIn
               ? guest.phone + (guest.notified ? ' · Automatic alert sent' : '')
-              : 'Number ending in ' + guest.phone + ' · Opt-in needed'}</small></div>
+              : 'Number ending in ' + guest.phone + ' · WhatsApp link not requested'}</small></div>
             {guest.optedIn && <button type="button" className={styles.secondary} disabled={!sharingEnabled || !list.messagingConfigured || !!preparing}
-              onClick={() => void prepare(guest)}>
-              {preparing === guest.id ? 'Checking for matches…' : 'Prepare message'}
+              onClick={() => void openWhatsApp(guest)}>
+              {preparing === guest.id ? 'Checking for matches…' : 'WhatsApp guest'}
             </button>}
           </div>
           {draft?.id === guest.id && sharingEnabled && <div className={studio.messageDraft}>

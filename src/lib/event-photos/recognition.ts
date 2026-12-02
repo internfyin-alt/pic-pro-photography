@@ -3,7 +3,7 @@ import {
   IndexFacesCommand, ListFacesCommand, RekognitionClient, SearchFacesByImageCommand,
 } from '@aws-sdk/client-rekognition';
 import sharp from 'sharp';
-import { maxGuestMatches, originalBucket } from './constants';
+import { guestMatchBatchSize, originalBucket } from './constants';
 import { dbRequired, dbResult, PhotoError, previewPath, type EventPhoto, type PhotoDb } from './server';
 
 function recognition() {
@@ -133,12 +133,12 @@ async function matchSelfie(eventId: string, selfie: Uint8Array, signal?: AbortSi
   const Image = { Bytes: selfie };
   try {
     const matches = await client.send(new SearchFacesByImageCommand({
-      Image, CollectionId: collection(eventId), MaxFaces: maxGuestMatches * 4,
+      Image, CollectionId: collection(eventId), MaxFaces: 4096,
       FaceMatchThreshold: 99, QualityFilter: 'HIGH',
     }), { abortSignal: signal });
     return Array.from(new Set((matches.FaceMatches ?? []).flatMap(match =>
       match.Face?.ExternalImageId ? [match.Face.ExternalImageId] : [],
-    ))).slice(0, maxGuestMatches);
+    )));
   } catch (error) {
     if (named(error, 'ResourceNotFoundException')) return [];
     if (named(error, 'InvalidParameterException')) throw new PhotoError('Use a clear, well-lit selfie looking straight at the camera.');
@@ -148,8 +148,17 @@ async function matchSelfie(eventId: string, selfie: Uint8Array, signal?: AbortSi
   }
 }
 
-export async function readyGuestMatches(db: PhotoDb, eventId: string, selfie: string, signal?: AbortSignal) {
+export async function readyGuestMatches(db: PhotoDb, eventId: string, selfie: string, signal?: AbortSignal, firstMatchOnly = false) {
   const ids = await matchSelfie(eventId, Buffer.from(selfie.slice(2), 'hex'), signal);
-  return ids.length ? dbRequired(await db.from('event_photos')
-    .select('id,file_name,byte_size,storage_path').eq('event_id', eventId).eq('status', 'ready').in('id', ids)) : [];
+  const photos: Pick<EventPhoto, 'id' | 'file_name' | 'byte_size' | 'storage_path'>[] = [];
+  for (let start = 0; start < ids.length; start += guestMatchBatchSize) {
+    signal?.throwIfAborted();
+    const query = db.from('event_photos').select('id,file_name,byte_size,storage_path')
+      .eq('event_id', eventId).eq('status', 'ready').in('id', ids.slice(start, start + guestMatchBatchSize));
+    if (firstMatchOnly) query.limit(1);
+    if (signal) query.abortSignal(signal);
+    photos.push(...dbRequired(await query));
+    if (firstMatchOnly && photos.length) break;
+  }
+  return photos;
 }

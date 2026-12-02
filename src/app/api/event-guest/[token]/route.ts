@@ -1,6 +1,6 @@
 import { after } from 'next/server';
 import { z } from 'zod';
-import { consentVersion, guestRegistrationDays, guestSessionMinutes, maxSelfieBytes, originalBucket, photoMimeTypes, whatsappConsentVersion } from '@/lib/event-photos/constants';
+import { consentVersion, guestMatchBatchSize, guestRegistrationDays, guestSessionMinutes, maxSelfieBytes, originalBucket, photoMimeTypes, whatsappConsentVersion } from '@/lib/event-photos/constants';
 import { prepareRegistrationSelfie, readyGuestMatches } from '@/lib/event-photos/recognition';
 import { guestRegistrationHash, sendPendingWhatsApp, whatsappGuestLinksEnabled, whatsappNotificationsEnabled } from '@/lib/event-photos/whatsapp';
 import {
@@ -56,7 +56,7 @@ async function register(request: Request, token: string, db: PhotoDb) {
     throw new PhotoError('Enter your WhatsApp number with a + and country code to get an alert.');
   }
   if (notify && !whatsappGuestLinksEnabled()) {
-    throw new PhotoError('WhatsApp alerts are temporarily unavailable. Uncheck the alert to continue.');
+    throw new PhotoError('WhatsApp messages are temporarily unavailable. Refresh the registration page and try again.');
   }
   if (!(selfie instanceof File) || selfie.size === 0 || selfie.size > maxSelfieBytes || !photoMimeTypes.includes(selfie.type)) {
     throw new PhotoError('Choose a JPG, PNG or WebP selfie under 3 MB.');
@@ -139,9 +139,12 @@ async function find(db: PhotoDb, token: string, registrationHash: string) {
     photo_ids: photos.map(photo => photo.id), expires_at: expiresAt, registration_token_hash: registrationHash,
   }));
   await audit(db, 'guest.search', event.id, undefined, photos.length);
-  const previews = photos.length ? dbRequired(await db.storage.from(originalBucket)
-    .createSignedUrls(photos.map(photo => previewPath(photo.storage_path)), 60)) : [];
-  const urls = new Map(previews.map(preview => [preview.path, preview.signedUrl]));
+  const urls = new Map<string | null, string | null>();
+  for (let start = 0; start < photos.length; start += guestMatchBatchSize) {
+    const paths = photos.slice(start, start + guestMatchBatchSize).map(photo => previewPath(photo.storage_path));
+    const previews = dbRequired(await db.storage.from(originalBucket).createSignedUrls(paths, 60));
+    for (const preview of previews) urls.set(preview.path, preview.signedUrl);
+  }
   return photoJson({
     status: 'found', session, expiresAt, registrationExpiresAt: registration.expires_at, whatsappOptedIn,
     photos: photos.map(photo => ({ id: photo.id, name: photo.file_name, size: photo.byte_size, previewUrl: urls.get(previewPath(photo.storage_path)) })),

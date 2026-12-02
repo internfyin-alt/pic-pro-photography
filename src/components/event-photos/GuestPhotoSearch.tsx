@@ -100,6 +100,7 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
       return;
     }
     const form = new FormData(event.currentTarget);
+    if (whatsappEnabled) form.set('whatsappConsent', whatsappConsentVersion);
     void run(async () => {
       let photo = selfie;
       if (selfie instanceof File) {
@@ -211,17 +212,16 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
       <p>Save your personal link and return after the photographer uploads the photos.</p>
       <label><span>Full name</span><input name="name" className="field" autoComplete="name" maxLength={100} required disabled={busy} /></label>
       <label><span>WhatsApp number</span><input name="phone" type="tel" className="field" autoComplete="tel" maxLength={24} required disabled={busy} /></label>
-      {whatsappEnabled && <label className={styles.check}>
-        <input name="whatsappConsent" value={whatsappConsentVersion} type="checkbox" disabled={busy} />
-        This is my WhatsApp number. Send me a private photo link on WhatsApp when my matches are ready. Include your country code, for example +91.
-      </label>}
+      {whatsappEnabled && <p>Include your country code, for example +91. By registering, you’re asking PIC PRO to send a private WhatsApp link to this number when your matching photos are ready.</p>}
       <GuestSelfie disabled={busy} onSelect={photo => {
         setSelfie(photo);
         setStatus('');
       }} />
       <p>Use a clear selfie with one face. PIC PRO keeps your registration and selfie private for {guestRegistrationDays} days and uses Amazon Rekognition to check for matching event photos. You can delete your registration from your personal link. Face matching can include incorrect results.</p>
       <label className={styles.check}><input required name="consent" value={consentVersion} type="checkbox" disabled={busy} />I am using my own selfie and consent to storing my registration and processing my selfie for this event.</label>
-      <button type="submit" className={styles.primary} disabled={busy}>{busy ? 'Checking selfie and registering…' : 'Verify selfie and register'}</button>
+      <button type="submit" className={styles.primary} disabled={busy}>
+        {busy ? 'Checking selfie and registering…' : whatsappEnabled ? 'Register and request WhatsApp link' : 'Verify selfie and register'}
+      </button>
       <p className={styles.registrationStatus} role="status">{status}</p>
     </form>}
     {personalLink && <section className={styles.card + ' ' + styles.stack}>

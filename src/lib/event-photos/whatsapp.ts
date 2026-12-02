@@ -117,7 +117,7 @@ async function processNotification(db: PhotoDb, config: WhatsAppConfig, eventId?
   let sent = false;
   let retry = false;
   try {
-    const matches = await readyGuestMatches(db, job.event_id, job.selfie_jpeg, AbortSignal.timeout(6_000));
+    const matches = await readyGuestMatches(db, job.event_id, job.selfie_jpeg, AbortSignal.timeout(6_000), true);
     if (matches.length) {
       const event = await sharedEvent(db, job.share_token);
       const registration = dbResult(await activeClaim());
