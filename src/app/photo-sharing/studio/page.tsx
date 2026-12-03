@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { Suspense } from 'react';
 import {
   Aperture, CalendarDays, CalendarPlus, ChartNoAxesColumn, Download, ScanFace,
   Images, MessageCircle, Users,
@@ -37,7 +38,7 @@ const directories = {
 async function EventList({ db, ownerId, view, page = 1 }: { db: PhotoDb; ownerId: string; view: Directory | 'home'; page?: number }) {
   const size = view === 'home' ? 4 : pageSize;
   const offset = (page - 1) * size;
-  const query = db.from('photo_events').select('id,title,event_type,event_date,sharing_enabled,deleting,share_token', { count: 'exact' })
+  const query = db.from('photo_events').select('id,title,event_type,event_date,sharing_enabled,deleting,share_token', view === 'home' ? {} : { count: 'exact' })
     .eq('owner_id', ownerId).order('created_at', { ascending: false }).order('id').range(offset, offset + size - 1);
   const result = await query;
   if (result.error && result.status !== 416) return <div className={styles.panel}><p role="status">Your events are temporarily unavailable.</p></div>;
@@ -168,8 +169,12 @@ export default async function Studio({ searchParams }: { searchParams: Promise<Q
         <div className={styles.sectionHeading}><span>Analytics at a glance</span>
           <Link className={styles.textLink} href={studioHref('analytics') + '&days=' + days}>View analytics</Link>
         </div>
-        <GalleryAnalytics db={db} ownerId={user.id} days={days} view={view} />
-        <EventList db={db} ownerId={user.id} view={view} />
+        <Suspense fallback={<p className={styles.panel} role="status">Loading analytics…</p>}>
+          <GalleryAnalytics db={db} ownerId={user.id} days={days} view={view} />
+        </Suspense>
+        <Suspense fallback={<p className={styles.panel} role="status">Loading recent events…</p>}>
+          <EventList db={db} ownerId={user.id} view={view} />
+        </Suspense>
       </> : view === 'events' ? <GalleryTable db={db} ownerId={user.id} page={page} query={query} /> : view === 'calendar' ? <>
         <div className={styles.pageHeading}><h1>Calendar</h1><p>See your scheduled galleries by event date.</p></div>
         <EventCalendar db={db} ownerId={user.id} month={query.month} />

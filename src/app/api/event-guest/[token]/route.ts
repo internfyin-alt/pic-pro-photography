@@ -36,6 +36,10 @@ async function limit(db: PhotoDb, scope: string, minutes: number, maximum: numbe
   if (!allowed) throw new PhotoError('Too many attempts right now. Please try again later.', 429);
 }
 
+function indexedPhotos(db: PhotoDb, eventId: string) {
+  return db.from('event_photos').select('id').eq('event_id', eventId).eq('status', 'ready').gt('face_count', 0).limit(1);
+}
+
 async function register(request: Request, token: string, db: PhotoDb) {
   const contentLength = Number(request.headers.get('content-length'));
   if (contentLength > maxSelfieBytes + 16_384) throw new PhotoError('Choose a selfie under 3 MB.', 413);
@@ -72,7 +76,11 @@ async function register(request: Request, token: string, db: PhotoDb) {
     ...(notify && { whatsapp_opted_in_at: new Date().toISOString(), whatsapp_next_attempt_at: new Date().toISOString() }),
   };
   const registrations = db.from('photo_guest_registrations');
-  let saved = await registrations.insert(registration);
+  const [initialSave, indexed] = await Promise.all([
+    registrations.insert(registration),
+    indexedPhotos(db, current.id),
+  ]);
+  let saved = initialSave;
   if (saved.error?.code === '23502' && legacyRegistrationColumn.test(saved.error.message)) {
     // Databases awaiting the migration still require these columns. Store no guest data in them.
     saved = await registrations.insert({ ...registration, location: '', relationship: '' });
@@ -81,8 +89,9 @@ async function register(request: Request, token: string, db: PhotoDb) {
     console.error('Guest registration insert failed:', saved.error.code);
     throw new PhotoError('We could not save your registration. Please try again later.', 502);
   }
+  const searchReady = indexed.data == null || indexed.data.length > 0;
   if (notify && whatsappNotificationsEnabled()) after(() => sendPendingWhatsApp(db, Date.now() + 8_000, current.id));
-  return photoJson({ accessKey, expiresAt }, 201);
+  return photoJson({ accessKey, expiresAt, searchReady }, 201);
 }
 
 async function optInToWhatsApp(db: PhotoDb, token: string, registrationHash: string, inputPhone: string) {
@@ -115,17 +124,23 @@ async function find(db: PhotoDb, token: string, registrationHash: string) {
   const query = whatsappGuestLinksEnabled()
     ? registrations.select('expires_at,whatsapp_opted_in_at')
     : registrations.select('expires_at');
-  const registration = dbResult(await query
-    .eq('event_id', event.id).eq('token_hash', registrationHash).gt('expires_at', new Date().toISOString()).maybeSingle());
+  const [registrationQuery, readyQuery] = await Promise.all([
+    query.eq('event_id', event.id).eq('token_hash', registrationHash).gt('expires_at', new Date().toISOString()).maybeSingle(),
+    indexedPhotos(db, event.id),
+  ]);
+  const registration = dbResult(registrationQuery);
   if (!registration) throw new PhotoError('This personal link has expired or was removed. Scan the event QR to register again.', 404);
   const whatsappOptedIn = 'whatsapp_opted_in_at' in registration && !!registration.whatsapp_opted_in_at;
   await limit(db, 'registered-guest:' + registrationHash, 1, 5);
-  await limit(db, 'event:' + event.id, 1, 120);
-  const ready = dbRequired(await db.from('event_photos').select('id').eq('event_id', event.id).eq('status', 'ready').limit(1));
+  const ready = dbRequired(readyQuery);
   if (!ready.length) return photoJson({ status: 'waiting', registrationExpiresAt: registration.expires_at, whatsappOptedIn });
 
-  const saved = dbResult(await db.from('photo_guest_registrations').select('selfie_jpeg')
-    .eq('event_id', event.id).eq('token_hash', registrationHash).gt('expires_at', new Date().toISOString()).maybeSingle());
+  const [, selfieQuery] = await Promise.all([
+    limit(db, 'event:' + event.id, 1, 120),
+    registrations.select('selfie_jpeg').eq('event_id', event.id).eq('token_hash', registrationHash)
+      .gt('expires_at', new Date().toISOString()).maybeSingle(),
+  ]);
+  const saved = dbResult(selfieQuery);
   if (!saved) throw new PhotoError('This personal link has expired or was removed.', 404);
   const photos = await readyGuestMatches(db, event.id, saved.selfie_jpeg);
   await sharedEvent(db, token);
@@ -138,12 +153,20 @@ async function find(db: PhotoDb, token: string, registrationHash: string) {
     token_hash: hashToken(session), event_id: event.id, consent_version: consentVersion,
     photo_ids: photos.map(photo => photo.id), expires_at: expiresAt, registration_token_hash: registrationHash,
   }));
-  await audit(db, 'guest.search', event.id, undefined, photos.length);
+  after(() => audit(db, 'guest.search', event.id, undefined, photos.length));
   const urls = new Map<string | null, string | null>();
-  for (let start = 0; start < photos.length; start += guestMatchBatchSize) {
-    const paths = photos.slice(start, start + guestMatchBatchSize).map(photo => previewPath(photo.storage_path));
-    const previews = dbRequired(await db.storage.from(originalBucket).createSignedUrls(paths, 60));
-    for (const preview of previews) urls.set(preview.path, preview.signedUrl);
+  const previewPaths = photos.map(photo => previewPath(photo.storage_path));
+  const parallelBatches = 4;
+  for (let start = 0; start < previewPaths.length; start += guestMatchBatchSize * parallelBatches) {
+    const batches = [];
+    for (let batch = 0; batch < parallelBatches; batch++) {
+      const offset = start + batch * guestMatchBatchSize;
+      const paths = previewPaths.slice(offset, offset + guestMatchBatchSize);
+      if (paths.length) batches.push(db.storage.from(originalBucket).createSignedUrls(paths, 60));
+    }
+    for (const previews of await Promise.all(batches)) {
+      for (const preview of dbRequired(previews)) urls.set(preview.path, preview.signedUrl);
+    }
   }
   return photoJson({
     status: 'found', session, expiresAt, registrationExpiresAt: registration.expires_at, whatsappOptedIn,
@@ -183,7 +206,7 @@ export async function POST(request: Request, { params }: Context) {
     }
     const { photo_ids: allowedIds = [] } = dbResult(await db.from('photo_guest_sessions').select('photo_ids')
       .eq('event_id', event.id).eq('token_hash', tokenHash).gt('expires_at', new Date().toISOString()).maybeSingle()) ?? {};
-    if (!allowedIds.length) throw new PhotoError('This photo search has expired. Take a new selfie to continue.', 401);
+    if (!allowedIds.length) throw new PhotoError('This photo search has expired. Check for photos again using your personal link.', 401);
     await limit(db, 'delivery:' + tokenHash, 1, 180);
     const ids = input.action === 'batch' ? [...new Set(input.photoIds)] : [input.photoId];
     const allowed = new Set<string>(allowedIds);

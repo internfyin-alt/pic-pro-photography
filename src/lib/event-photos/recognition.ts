@@ -4,12 +4,14 @@ import {
 } from '@aws-sdk/client-rekognition';
 import sharp from 'sharp';
 import { guestMatchBatchSize, originalBucket } from './constants';
-import { dbRequired, dbResult, PhotoError, previewPath, type EventPhoto, type PhotoDb } from './server';
+import { dbRequired, dbResult, PhotoError, previewPath, type EventPhoto, type PhotoDb, validId } from './server';
+
+let rekognitionClient: RekognitionClient | undefined;
 
 function recognition() {
   const region = process.env.PICPRO_REKOGNITION_REGION;
   if (!region) throw new PhotoError('Face recognition is awaiting configuration.', 503);
-  return new RekognitionClient({ region, maxAttempts: 2 });
+  return rekognitionClient ??= new RekognitionClient({ region, maxAttempts: 2 });
 }
 
 const collection = (id: string) => 'picpro-' + id;
@@ -62,12 +64,12 @@ export async function removeEventCollection(eventId: string) {
 }
 
 export async function processNextPhoto(db: PhotoDb, eventId?: string) {
-  const client = recognition();
   const jobs = dbResult(await db.rpc('claim_event_photo', { p_event: eventId ?? null })) as EventPhoto[];
   const photo = jobs[0];
   if (!photo) return false;
   const collectionId = collection(photo.event_id);
   try {
+    const client = recognition();
     const file = dbRequired(await db.storage.from(originalBucket).download(photo.storage_path), 'Photo file unavailable.');
     if (file.size !== photo.byte_size) throw new PhotoError('Upload size changed. Remove this photo and upload it again.');
     const bytes = await imageBytes(await file.arrayBuffer());
@@ -75,7 +77,14 @@ export async function processNextPhoto(db: PhotoDb, eventId?: string) {
     dbResult(await db.storage.from(originalBucket).upload(previewPath(photo.storage_path), preview, {
       upsert: true, contentType: 'image/jpeg', cacheControl: '60',
     }));
-    const input = { CollectionId: collectionId, ExternalImageId: photo.id, Image: { Bytes: bytes }, QualityFilter: 'AUTO' as const };
+    if (photo.face_count > 0) {
+      try {
+        await removeFaces(client, collectionId, photo.id);
+      } catch (error) {
+        if (!named(error, 'ResourceNotFoundException')) throw error;
+      }
+    }
+    const input = { CollectionId: collectionId, ExternalImageId: photo.id, Image: { Bytes: bytes }, QualityFilter: 'LOW' as const };
     let result;
     try {
       result = await client.send(new IndexFacesCommand(input));
@@ -116,8 +125,6 @@ export async function prepareRegistrationSelfie(selfie: ArrayBuffer) {
   } catch (error) {
     console.error('Guest selfie verification failed:', error instanceof Error ? error.name : 'Unknown');
     throw new PhotoError('Selfie verification is temporarily unavailable. Please contact your photographer.', 503);
-  } finally {
-    client.destroy();
   }
   if (faceCount === 0) {
     throw new PhotoError('We couldn’t find a face. Move closer, face the camera and try again in brighter light.');
@@ -134,17 +141,20 @@ async function matchSelfie(eventId: string, selfie: Uint8Array, signal?: AbortSi
   try {
     const matches = await client.send(new SearchFacesByImageCommand({
       Image, CollectionId: collection(eventId), MaxFaces: 4096,
-      FaceMatchThreshold: 99, QualityFilter: 'HIGH',
+      FaceMatchThreshold: 97, QualityFilter: 'NONE',
     }), { abortSignal: signal });
-    return Array.from(new Set((matches.FaceMatches ?? []).flatMap(match =>
-      match.Face?.ExternalImageId ? [match.Face.ExternalImageId] : [],
-    )));
+    const photoIds = new Set<string>();
+    for (const match of matches.FaceMatches ?? []) {
+      const id = match.Face?.ExternalImageId;
+      if (id && validId(id)) photoIds.add(id);
+    }
+    return [...photoIds];
   } catch (error) {
-    if (named(error, 'ResourceNotFoundException')) return [];
+    if (named(error, 'ResourceNotFoundException')) {
+      throw new PhotoError('The event’s face index is unavailable. Please contact your photographer.', 503);
+    }
     if (named(error, 'InvalidParameterException')) throw new PhotoError('Use a clear, well-lit selfie looking straight at the camera.');
     throw error;
-  } finally {
-    client.destroy();
   }
 }
 

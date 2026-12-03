@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 import { supabaseServer } from '@/lib/supabase';
-import { originalBucket } from './constants';
+import { originalBucket, photoPageSize, type PhotoReviewFilter } from './constants';
 
 export type PhotoEvent = {
   id: string;
@@ -96,19 +96,35 @@ export async function ownedEvent(db: PhotoDb, id: string, userId: string, admin:
   return event;
 }
 
+export async function eventPhotoList(db: PhotoDb, eventId: string, page: number, filter: PhotoReviewFilter) {
+  const pendingStatuses = ['queued', 'processing'];
+  const query = db.from('event_photos').select('id,file_name,byte_size,status,face_count,error,created_at', { count: 'exact' })
+    .eq('event_id', eventId).order('created_at', { ascending: false }).order('id');
+  if (filter === 'pending') query.in('status', pendingStatuses);
+  else if (filter !== 'all') query.eq('status', filter);
+  const pending = db.from('event_photos').select('id', { count: 'exact', head: true })
+    .eq('event_id', eventId).in('status', pendingStatuses);
+  const [response, pendingQuery] = await Promise.all([query.range(page * photoPageSize, (page + 1) * photoPageSize - 1), pending]);
+  dbResult(pendingQuery);
+  return {
+    photos: response.status === 416 ? [] : dbRequired(response),
+    total: response.count ?? 0,
+    pending: pendingQuery.count ?? 0,
+  };
+}
+
 export async function sharedEvent(db: PhotoDb, token: string) {
   if (!validToken(token)) throw new PhotoError('This event link is unavailable.', 404);
   const [settingsQuery, eventQuery] = await Promise.all([
     db.from('photo_platform_settings').select('guest_access').single(),
-    db.from('photo_events').select('*')
-      .eq('share_token', token).eq('sharing_enabled', true).eq('deleting', false).maybeSingle(),
+    db.from('photo_events').select('*,photo_photographers!inner(suspended)')
+      .eq('share_token', token).eq('sharing_enabled', true).eq('deleting', false)
+      .eq('photo_photographers.suspended', false).maybeSingle(),
   ]);
   const settings = dbRequired(settingsQuery);
   if (!settings.guest_access) throw new PhotoError('Guest photo sharing is temporarily paused.', 503);
   const event = dbResult(eventQuery) as PhotoEvent | null;
   if (!event || event.face_search_enabled === false) throw new PhotoError('This event link is unavailable.', 404);
-  const owner = dbResult(await db.from('photo_photographers').select('suspended').eq('id', event.owner_id).maybeSingle());
-  if (!owner || owner.suspended) throw new PhotoError('This event link is unavailable.', 404);
   return event;
 }
 

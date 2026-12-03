@@ -7,7 +7,8 @@ import styles from '@/components/workspace/Workspace.module.css';
 const messages: Record<string, string> = {
   invalid: 'Check that you filled in all the required fields.',
   email: 'Your account was created. Sign in with your email and password.',
-  unconfirmed: 'Email confirmation is still enabled. Disable it in Supabase Auth, or confirm this account by email before signing in.',
+  unconfirmed: 'Confirm your email using the link in your inbox before signing in.',
+  'check-email': 'Check your inbox for a confirmation link. If you already have an account, sign in below.',
   credentials: 'The email or password is incorrect. Try again or reset your password.',
   'weak-password': 'Choose a stronger password with at least eight characters.',
   'invalid-email': 'Enter a valid email address.',

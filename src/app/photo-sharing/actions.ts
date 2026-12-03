@@ -2,10 +2,11 @@
 
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { after } from 'next/server';
 import type { AuthError } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { supabaseServer } from '@/lib/supabase';
-import { audit, dbRequired, dbResult, photoActor, photoDb, PhotoError, requestUrl, secretToken, validId } from '@/lib/event-photos/server';
+import { audit, dbRequired, dbResult, photoActor, photoDb, PhotoError, requestUrl, secretToken, type PhotoDb, validId } from '@/lib/event-photos/server';
 
 const credentials = z.object({
   email: z.string().trim().email().max(254),
@@ -36,6 +37,13 @@ function photographerAuthStatus(error: AuthError, signup: boolean) {
   }
 }
 
+async function saveNewStudio(db: PhotoDb, id: string, email: string, name: string) {
+  const created = dbResult(await db.from('photo_photographers').upsert(
+    { id, email, name }, { onConflict: 'id', ignoreDuplicates: true },
+  ).select('id').maybeSingle());
+  if (created) after(() => audit(db, 'photographer.registered', undefined, id));
+}
+
 export async function photographerAuth(form: FormData) {
   const signup = form.get('intent') === 'register';
   const back = signup ? '/photo-sharing/register' : '/photo-sharing/login';
@@ -43,8 +51,9 @@ export async function photographerAuth(form: FormData) {
   if (!parsed.success) redirect(back + '?status=invalid');
   const name = z.string().trim().min(2).max(100).safeParse(form.get('name'));
 
+  let db: PhotoDb;
   try {
-    photoDb();
+    db = photoDb();
   } catch {
     redirect(back + '?status=setup');
   }
@@ -56,13 +65,17 @@ export async function photographerAuth(form: FormData) {
       ...parsed.data,
       options: {
         data: { photographer_name: name.data },
+        emailRedirectTo: requestUrl('/photo-sharing/verify', (await headers()).get('origin') ?? undefined),
       },
     });
     if (error) redirect(back + '?status=' + photographerAuthStatus(error, true));
-    if (!data.session) {
-      const login = await supabase.auth.signInWithPassword(parsed.data);
-      if (login.error) {
-        redirect(back + '?status=' + photographerAuthStatus(login.error, false));
+    if (!data.session) redirect('/photo-sharing/login?status=check-email');
+    const user = data.session.user;
+    if (user.email) {
+      try {
+        await saveNewStudio(db, user.id, user.email, name.data);
+      } catch {
+        redirect('/photo-sharing/studio?status=failed');
       }
     }
   } else {
@@ -77,12 +90,7 @@ export async function createPhotographer(form: FormData) {
   if (!name.success) redirect('/photo-sharing/studio?status=invalid');
   try {
     const { db, user, owner } = await photoActor();
-    if (!owner) {
-      dbResult(await db.from('photo_photographers').upsert(
-        { id: user.id, email: user.email, name: name.data }, { onConflict: 'id', ignoreDuplicates: true },
-      ));
-      await audit(db, 'photographer.registered', undefined, user.id);
-    }
+    if (!owner && user.email) await saveNewStudio(db, user.id, user.email, name.data);
   } catch {
     redirect('/photo-sharing/studio?status=failed');
   }

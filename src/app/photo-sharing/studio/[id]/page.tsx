@@ -1,10 +1,11 @@
 import Link from 'next/link';
-import { ChevronLeft } from 'lucide-react';
+import { Suspense } from 'react';
+import { Camera, ChevronLeft } from 'lucide-react';
 import QRCode from 'qrcode';
 import { redirect } from 'next/navigation';
 import EventManager from '@/components/event-photos/EventManager';
 import AlbumFlipbook from '@/components/event-photos/AlbumFlipbook';
-import { dbRequired, dbResult, ownedEvent, photoActor, PhotoError, signedPhoto, type PhotoDb } from '@/lib/event-photos/server';
+import { eventPhotoList, ownedEvent, photoActor, PhotoError, signedPhoto, type PhotoDb, type PhotoEvent } from '@/lib/event-photos/server';
 import { guestShareUrl, whatsappShareUrl } from '@/lib/event-photos/share-url';
 import styles from '../../sharing.module.css';
 import StudioFrame, { studioHref } from '../StudioFrame';
@@ -13,10 +14,59 @@ import studio from '../Studio.module.css';
 export const dynamic = 'force-dynamic';
 export const metadata = { title: 'Manage Event Photos', robots: { index: false }, referrer: 'no-referrer' };
 
-async function eventCover(db: PhotoDb, id: string) {
+async function EventCover({ db, id }: { db: PhotoDb; id: string }) {
   const result = await db.from('event_photos').select('*').eq('event_id', id)
     .eq('status', 'ready').order('created_at').order('id').limit(1).maybeSingle();
-  return result.data ? signedPhoto(db, result.data) : undefined;
+  const url = result.data ? await signedPhoto(db, result.data).catch(() => undefined) : undefined;
+  return url ? <img src={url} alt="" referrerPolicy="no-referrer" /> : <Camera size={37} aria-hidden="true" />;
+}
+
+async function EventCount({ db, id, type }: { db: PhotoDb; id: string; type: 'registrations' | 'searches' }) {
+  const response = await (type === 'registrations'
+    ? db.from('photo_guest_registrations').select('token_hash', { count: 'exact', head: true })
+        .eq('event_id', id).gt('expires_at', new Date().toISOString())
+    : db.from('photo_audit').select('id', { count: 'exact', head: true }).eq('event_id', id).eq('action', 'guest.search'));
+  return response.error ? 'Unavailable' : response.count ?? 0;
+}
+
+async function EventActivity({ db, id }: { db: PhotoDb; id: string }) {
+  const { data, error } = await db.from('photo_audit').select('id,action,result_count,created_at')
+    .eq('event_id', id).order('created_at', { ascending: false }).limit(20);
+  if (error) return <p>Event activity is temporarily unavailable.</p>;
+  if (!data.length) return <p>No activity yet.</p>;
+  return <ul className={styles.photoList}>{data.map(entry => <li className={styles.photoRow} key={entry.id}>
+    <span>{entry.action.replaceAll('.', ' ').replaceAll('_', ' ')}{entry.result_count === null ? '' : ' · ' + entry.result_count + ' photos'}</span>
+    <time dateTime={entry.created_at}>{entry.created_at.slice(0, 10)}</time>
+  </li>)}</ul>;
+}
+
+async function EventWorkspace({ db, event, admin, section }: { db: PhotoDb; event: PhotoEvent; admin: boolean; section?: string }) {
+  const url = event.deleting ? null : guestShareUrl(event.share_token);
+  const [qr, initialList] = await Promise.all([
+    url ? QRCode.toDataURL(url, { width: 440, margin: 3, errorCorrectionLevel: 'M' }) : null,
+    event.deleting ? undefined : eventPhotoList(db, event.id, 0, 'all').catch(() => undefined),
+  ]);
+  return <EventManager
+    key={event.id}
+    id={event.id}
+    title={event.title}
+    eventType={event.event_type}
+    eventDate={event.event_date ?? ''}
+    enabled={event.sharing_enabled}
+    deleting={event.deleting}
+    share={url && qr ? { url, qr, whatsappUrl: whatsappShareUrl(url, event.title) } : null}
+    initialList={initialList}
+    initialSection={section}
+    admin={admin}
+    cover={!event.deleting && <Suspense fallback={<Camera size={37} aria-hidden="true" />}><EventCover db={db} id={event.id} /></Suspense>}
+    searches={!event.deleting && <Suspense fallback="Loading…"><EventCount db={db} id={event.id} type="searches" /></Suspense>}
+    registrations={!event.deleting && <Suspense fallback="Loading…"><EventCount db={db} id={event.id} type="registrations" /></Suspense>}
+    activity={!event.deleting && <details className={studio.eventActivity + ' ' + styles.disclosure}>
+      <summary>Recent event activity</summary>
+      <Suspense fallback={<p>Loading activity…</p>}><EventActivity db={db} id={event.id} /></Suspense>
+    </details>}
+    gallerySettings={{ guestDownloadsEnabled: event.guest_downloads_enabled !== false, faceSearchEnabled: event.face_search_enabled !== false }}
+  />;
 }
 
 export default async function ManageEvent({ params, searchParams }: {
@@ -41,25 +91,7 @@ export default async function ManageEvent({ params, searchParams }: {
         </main>
       </StudioFrame>;
     }
-    const url = guestShareUrl(event.share_token);
-    const [qr, activityQuery, searches, registrations, cover] = await Promise.all([
-      url ? QRCode.toDataURL(url, { width: 440, margin: 3, errorCorrectionLevel: 'M' }) : null,
-      actor.db.from('photo_audit').select('action,result_count,created_at')
-        .eq('event_id', event.id).order('created_at', { ascending: false }).limit(20),
-      actor.db.from('photo_audit').select('id', { count: 'exact', head: true })
-        .eq('event_id', event.id).eq('action', 'guest.search'),
-      actor.db.from('photo_guest_registrations').select('token_hash', { count: 'exact', head: true })
-        .eq('event_id', event.id).gt('expires_at', new Date().toISOString()),
-      event.deleting ? undefined : eventCover(actor.db, event.id).catch(() => undefined),
-    ]);
-    const share = url && qr ? { url, qr, whatsappUrl: whatsappShareUrl(url, event.title) } : null;
-    const activity = dbRequired(activityQuery);
-    dbResult(searches);
-    dbResult(registrations);
-    data = {
-      event, share, activity, searches: searches.count ?? 0, registrations: registrations.count ?? 0,
-      admin: isOtherOwnerAdmin, name, cover,
-    };
+    data = { db: actor.db, event, admin: isOtherOwnerAdmin, name };
   } catch (error) {
     if (error instanceof PhotoError && error.status === 401) redirect('/photo-sharing/login');
     return <StudioFrame active="events"><main className={studio.main}>
@@ -79,33 +111,9 @@ export default async function ManageEvent({ params, searchParams }: {
         <div><h1>{data.event.title}</h1><p>{[data.event.event_type, data.event.event_date].filter(Boolean).join(' · ')}</p></div>
       </div>
       <div className={styles.shell + ' ' + studio.eventManager}>
-        <EventManager
-          key={data.event.id}
-          id={data.event.id}
-          title={data.event.title}
-          eventType={data.event.event_type}
-          eventDate={data.event.event_date ?? ''}
-          enabled={data.event.sharing_enabled}
-          deleting={data.event.deleting}
-          share={data.share}
-          searches={data.searches}
-          registrations={data.registrations}
-          admin={data.admin}
-          initialSection={query.section}
-          cover={data.cover}
-          activity={<details className={studio.eventActivity + ' ' + styles.disclosure}>
-            <summary>Recent event activity</summary>
-            {!data.activity.length && <p>No activity yet.</p>}
-            <ul className={styles.photoList}>{data.activity.map((entry, index) => <li className={styles.photoRow} key={entry.created_at + index}>
-              <span>{entry.action.replaceAll('.', ' ').replaceAll('_', ' ')}{entry.result_count === null ? '' : ' · ' + entry.result_count + ' photos'}</span>
-              <time dateTime={entry.created_at}>{entry.created_at.slice(0, 10)}</time>
-            </li>)}</ul>
-          </details>}
-          gallerySettings={{
-            guestDownloadsEnabled: data.event.guest_downloads_enabled !== false,
-            faceSearchEnabled: data.event.face_search_enabled !== false,
-          }}
-        />
+        <Suspense fallback={<p role="status">Loading event photos…</p>}>
+          <EventWorkspace db={data.db} event={data.event} admin={data.admin} section={query.section} />
+        </Suspense>
       </div>
     </main>
   </StudioFrame>;

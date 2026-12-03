@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { after } from 'next/server';
 import { z } from 'zod';
-import { maxPhotoBytes, originalBucket, photoMimeTypes, photoPageSize, photoReviewFilters } from '@/lib/event-photos/constants';
+import { maxPhotoBytes, originalBucket, photoMimeTypes, photoReviewFilters } from '@/lib/event-photos/constants';
 import { eventDetails, gallerySettings, gallerySettingsFields } from '@/lib/event-photos/validation';
 import { processNextPhoto, removeEventCollection, removePhotoFaces } from '@/lib/event-photos/recognition';
 import { sendPendingWhatsApp, whatsappNotificationsEnabled } from '@/lib/event-photos/whatsapp';
 import {
-  audit, dbRequired, dbResult, ownedEvent, photoActor, photoFailure, photoJson, PhotoError, previewPath,
+  audit, dbRequired, dbResult, eventPhotoList, ownedEvent, photoActor, photoFailure, photoJson, PhotoError, previewPath,
   secretToken, signedPhoto, type EventPhoto, validId,
 } from '@/lib/event-photos/server';
 
@@ -19,6 +19,7 @@ const controls = z.discriminatedUnion('action', [
   z.object({ action: z.literal('reserve'), name: z.string().trim().min(1).max(200), size: z.number().int().positive().max(maxPhotoBytes), type: z.string().refine(type => photoMimeTypes.includes(type)) }),
   z.object({ action: z.literal('finish'), photoId: z.string().uuid() }),
   z.object({ action: z.literal('retry'), photoId: z.string().uuid() }),
+  z.object({ action: z.literal('reindex'), photoId: z.string().uuid() }),
   z.object({ action: z.literal('remove'), photoId: z.string().uuid() }),
   z.object({ action: z.literal('view'), photoId: z.string().uuid(), download: z.boolean() }),
   z.object({ action: z.literal('process') }),
@@ -32,18 +33,7 @@ export async function GET(request: Request, { params }: Context) {
     const raw = Number(search.get('page') ?? 0);
     const page = Number.isSafeInteger(raw) && raw >= 0 && raw < 1_000_000 ? raw : 0;
     const filter = photoReviewFilters.find(option => option.value === search.get('filter'))?.value ?? 'all';
-    const photosQuery = db.from('event_photos').select('id,file_name,byte_size,status,face_count,error,created_at', { count: 'exact' })
-      .eq('event_id', event.id).order('created_at', { ascending: false }).order('id');
-    const pendingStatuses = ['queued', 'processing'];
-    if (filter === 'pending') photosQuery.in('status', pendingStatuses);
-    else if (filter !== 'all') photosQuery.eq('status', filter);
-    const [response, pendingQuery] = await Promise.all([
-      photosQuery.range(page * photoPageSize, (page + 1) * photoPageSize - 1),
-      db.from('event_photos').select('id', { count: 'exact', head: true }).eq('event_id', event.id).in('status', pendingStatuses),
-    ]);
-    const photos = response.status === 416 ? [] : dbResult(response);
-    dbResult(pendingQuery);
-    return photoJson({ photos, total: response.count ?? 0, pending: pendingQuery.count ?? 0 });
+    return photoJson(await eventPhotoList(db, event.id, page, filter));
   } catch (error) {
     return photoFailure(error);
   }
@@ -119,6 +109,11 @@ export async function POST(request: Request, { params }: Context) {
         }
         if (input.action === 'retry' && photo.status === 'failed') {
           dbResult(await db.from('event_photos').update({ status: 'queued', error: null }).eq('id', photo.id).eq('status', 'failed'));
+        }
+        if (input.action === 'reindex') {
+          const queued = dbResult(await db.from('event_photos').update({ status: 'queued', error: null })
+            .eq('id', photo.id).eq('status', 'ready').select('id').maybeSingle());
+          if (!queued) throw new PhotoError('The photo status changed. Refresh and try again.', 409);
         }
         if (input.action === 'view') {
           if (['uploading', 'deleting', 'abandoned'].includes(photo.status)) throw new PhotoError('Photo unavailable.', 404);

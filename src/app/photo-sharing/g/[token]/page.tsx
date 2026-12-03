@@ -14,7 +14,7 @@ export default async function GuestPage({ params }: { params: Promise<{ token: s
     {event ? <>
       <h1>{event.title}</h1>
       <p>{[event.event_type, event.event_date].filter(Boolean).join(' · ')}</p>
-      <GuestPhotoSearch token={token} downloadsEnabled={event.guest_downloads_enabled !== false}
+      <GuestPhotoSearch key={token} token={token} downloadsEnabled={event.guest_downloads_enabled !== false}
         whatsappEnabled={whatsappGuestLinksEnabled()} />
     </> : <><h1>Event link unavailable</h1><p>Ask your photographer for the current QR code or event link.</p></>}
   </div></main>;

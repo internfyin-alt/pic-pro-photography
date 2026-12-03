@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation';
 import { Camera, ImagePlus, Images, Link2, MessageCircle, ScanFace, Settings2, ShieldCheck } from 'lucide-react';
 import { eventTypes, maxPhotoBytes, originalBucket, photoMimeTypes, photoPageSize, photoReviewFilters, type PhotoReviewFilter } from '@/lib/event-photos/constants';
 import { photoMessage, photoRequest, startDownload } from '@/lib/event-photos/client';
-import { createPhotoOptimizer } from '@/lib/event-photos/lossless-upload';
 import styles from '@/app/photo-sharing/sharing.module.css';
 import studio from '@/app/photo-sharing/studio/Studio.module.css';
 import GallerySettings, { readGallerySettings, type GallerySettingsValues } from './GallerySettings';
@@ -40,22 +39,23 @@ type Settings = {
   enabled: boolean;
   deleting: boolean;
   share: { qr: string; url: string; whatsappUrl: string } | null;
-  searches: number;
-  registrations: number;
+  searches: ReactNode;
+  registrations: ReactNode;
   admin: boolean;
   gallerySettings: GallerySettingsValues;
   initialSection?: string;
-  cover?: string;
+  cover?: ReactNode;
   activity: ReactNode;
+  initialList?: Listing;
 };
 
 export default function EventManager({
-  id, title, eventType, eventDate, enabled, deleting, share, searches, registrations, admin, gallerySettings, initialSection, cover, activity,
+  id, title, eventType, eventDate, enabled, deleting, share, searches, registrations, admin, gallerySettings, initialSection, cover, activity, initialList,
 }: Settings) {
   const api = '/api/photo-events/' + id;
   const router = useRouter();
-  const [list, setList] = useState<Listing>({ photos: [], total: 0, pending: 0 });
-  const [listState, setListState] = useState<'loading' | 'loaded' | 'failed'>('loading');
+  const [list, setList] = useState<Listing>(initialList ?? { photos: [], total: 0, pending: 0 });
+  const [listState, setListState] = useState<'loading' | 'loaded' | 'failed'>(initialList ? 'loaded' : 'loading');
   const [selection, setSelection] = useState<PhotoSelection>({ page: 0, filter: 'all' });
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
@@ -64,6 +64,8 @@ export default function EventManager({
   const dialog = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const currentSelection = useRef(selection);
+  const firstSelection = useRef(selection);
+  const lastListRequest = useRef(0);
   const { page, filter } = selection;
   const hash = useSyncExternalStore(subscribeToHash, getHash, () => '');
   const availableSections = sections.filter(({ id }) => id !== 'messages' || !admin);
@@ -71,25 +73,33 @@ export default function EventManager({
     ?? availableSections.find(({ id }) => id === initialSection)?.id ?? 'photos';
 
   const refresh = useCallback(async (selected: PhotoSelection) => {
+    const request = ++lastListRequest.current;
     const query = new URLSearchParams({ page: String(selected.page), filter: selected.filter });
     const result = await photoRequest<Listing>(api + '?' + query, 'GET');
-    if (selected === currentSelection.current) {
+    if (selected === currentSelection.current && request === lastListRequest.current) {
       setList(result);
       setListState('loaded');
     }
   }, [api]);
 
   useEffect(() => {
-    if (deleting) return;
+    if (deleting || (initialList && selection === firstSelection.current)) return;
     void refresh(selection).catch(error => {
       if (selection === currentSelection.current) {
         setListState('failed');
         setStatus(photoMessage(error));
       }
     });
-    const timer = window.setInterval(() => { void refresh(selection).catch(() => {}); }, 8_000);
+  }, [deleting, initialList, selection, refresh]);
+
+  const processing = list.pending > 0;
+  useEffect(() => {
+    if (deleting || busy || (section !== 'photos' && section !== 'faces')) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh(selection).catch(() => {});
+    }, processing ? 8_000 : 30_000);
     return () => window.clearInterval(timer);
-  }, [deleting, selection, refresh]);
+  }, [busy, deleting, processing, section, selection, refresh]);
 
   function selectPhotos(page: number, filter: PhotoReviewFilter) {
     const next = { page, filter };
@@ -113,9 +123,13 @@ export default function EventManager({
   }
 
   async function processQueue() {
+    let refreshedAt = Date.now();
     while (true) {
       const result = await photoRequest<{ processed: boolean }>(api, 'POST', { action: 'process' });
-      await refresh(currentSelection.current);
+      if (!result.processed || Date.now() - refreshedAt >= 8_000) {
+        await refresh(currentSelection.current);
+        refreshedAt = Date.now();
+      }
       if (!result.processed) break;
     }
   }
@@ -132,7 +146,7 @@ export default function EventManager({
         auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
       });
       const uploads = selectPhotos(0, 'all');
-      const optimizer = compressPhotos ? createPhotoOptimizer() : undefined;
+      const optimizer = compressPhotos ? (await import('@/lib/event-photos/lossless-upload')).createPhotoOptimizer() : undefined;
       let completed = 0;
       let bytesSaved = 0;
       const progress = () => setStatus((compressPhotos ? 'Preparing and uploading' : 'Uploading') +
@@ -229,7 +243,7 @@ export default function EventManager({
     });
   }
 
-  function photoAction(photoId: string, action: 'finish' | 'retry' | 'remove' | 'preview' | 'download') {
+  function photoAction(photoId: string, action: 'finish' | 'retry' | 'reindex' | 'remove' | 'preview' | 'download') {
     if (action === 'remove' && !window.confirm('Permanently delete this photo?')) return;
     void operate(async () => {
       if (action === 'preview' || action === 'download') {
@@ -239,7 +253,7 @@ export default function EventManager({
       } else {
         await photoRequest(api, 'POST', { action, photoId });
         await refresh(currentSelection.current);
-        if (action === 'finish' || action === 'retry') await processQueue();
+        if (action === 'finish' || action === 'retry' || action === 'reindex') await processQueue();
       }
     });
   }
@@ -265,7 +279,7 @@ export default function EventManager({
     </section> : <div className={studio.eventWorkspace}>
       <aside className={studio.eventSidebar}>
         <div className={studio.eventCover}>
-          {cover ? <img src={cover} alt="" referrerPolicy="no-referrer" /> : <Camera size={37} aria-hidden="true" />}
+          {cover ?? <Camera size={37} aria-hidden="true" />}
         </div>
         <nav aria-label="Event sections">
           {availableSections.map(({ id, label, icon: Icon }) => <a key={id} href={'#studio-' + id}
@@ -304,6 +318,7 @@ export default function EventManager({
               </>}
               {photo.status === 'uploading' && <button type="button" disabled={busy} onClick={() => photoAction(photo.id, 'finish')} className={styles.secondary}>Check upload</button>}
               {photo.status === 'failed' && <button type="button" disabled={busy} onClick={() => photoAction(photo.id, 'retry')} className={styles.secondary}>Retry</button>}
+              {photo.status === 'ready' && <button type="button" disabled={busy} onClick={() => photoAction(photo.id, 'reindex')} className={styles.secondary}>Reindex faces</button>}
               <button type="button" disabled={busy || photo.status === 'processing'} onClick={() => photoAction(photo.id, 'remove')} className={styles.secondary}>Delete</button>
             </div>
           </li>)}</ul>

@@ -53,6 +53,7 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
   const [busy, setBusy] = useState(false);
   const [expired, setExpired] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const operationInProgress = useRef(false);
 
   useEffect(() => {
     if (!result) return;
@@ -60,27 +61,42 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
     return () => window.clearTimeout(timer);
   }, [result]);
 
-  const run = useCallback(async (callback: () => Promise<void>) => {
+  const run = useCallback(async (callback: () => Promise<void>, background = false) => {
+    if (operationInProgress.current) return;
+    operationInProgress.current = true;
     setBusy(true);
-    setStatus('');
+    if (!background) setStatus('');
     try {
       await callback();
     } catch (error) {
-      setStatus(photoMessage(error));
+      if (!background) setStatus(photoMessage(error));
     } finally {
+      operationInProgress.current = false;
       setBusy(false);
     }
   }, []);
 
-  const findMatches = useCallback(async (accessKey: string) => {
+  const findMatches = useCallback(async (accessKey: string, preserveSelection = false) => {
     const matches = await photoRequest<MatchStatus>(endpoint, 'POST', { action: 'find', accessKey });
     setLinkExpiresAt(matches.registrationExpiresAt);
     setWhatsAppOptedIn(matches.whatsappOptedIn);
     setWaiting(matches.status === 'waiting');
     setResult(matches.status === 'found' ? matches : undefined);
     setExpired(false);
-    setSelected([]);
+    const matchesById = new Set(matches.status === 'found' ? matches.photos.map(photo => photo.id) : []);
+    setSelected(previous => preserveSelection ? previous.filter(id => matchesById.has(id)) : []);
   }, [endpoint]);
+
+  const searchActive = waiting || (!!result && !expired);
+  useEffect(() => {
+    if (!personalLink || !linkExpiresAt || !searchActive) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && Date.now() < Date.parse(linkExpiresAt) && !dialog.current?.open) {
+        void run(() => findMatches(personalLink, true), true);
+      }
+    }, 60_000 + Math.random() * 30_000);
+    return () => window.clearInterval(timer);
+  }, [findMatches, linkExpiresAt, personalLink, run, searchActive]);
 
   const loadedLink = useRef(false);
   useEffect(() => {
@@ -113,17 +129,23 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
         }
       }
       form.set('selfie', photo, 'selfie.' + (photo.type === 'image/png' ? 'png' : photo.type === 'image/webp' ? 'webp' : 'jpg'));
-      const registration = await photoRequest<{ accessKey: string; expiresAt: string }>(endpoint, 'POST', form);
+      const registration = await photoRequest<{ accessKey: string; expiresAt: string; searchReady?: boolean }>(endpoint, 'POST', form);
       window.history.replaceState(null, '', '#access=' + registration.accessKey);
       setPersonalLink(registration.accessKey);
       setLinkExpiresAt(registration.expiresAt);
       setWhatsAppOptedIn(form.get('whatsappConsent') === whatsappConsentVersion);
       setSelfie(undefined);
+      if (registration.searchReady === false) {
+        setWaiting(true);
+        setStatus('Your registration is saved.');
+        return;
+      }
+      setStatus('Your registration is saved. Checking for matching photos…');
       try {
         await findMatches(registration.accessKey);
-        setStatus('Selfie verified. Your registration is complete.');
-      } catch {
-        setStatus('Selfie verified and registration saved. Use Check for photos to try the search again.');
+        setStatus('Your registration is saved.');
+      } catch (error) {
+        setStatus('Registration saved. ' + photoMessage(error));
       }
     });
   }
@@ -228,13 +250,13 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
       <h2>Your personal photo link</h2>
       <p>Copy this link so you can return after the event. Keep it private. Anyone with the link can view your matches.</p>
       {linkExpiresAt && <p>Available until {new Date(linkExpiresAt).toLocaleDateString()}.</p>}
-      {waiting && <p role="status">The photographer’s photos are still pending. Come back here after the upload.</p>}
+      {waiting && <p role="status">No event photos are ready for face search yet. This page checks again automatically while it’s open.</p>}
       <div className={styles.actions}>
         <button className={styles.secondary} type="button" disabled={busy} onClick={() => void run(async () => {
           await navigator.clipboard.writeText(window.location.href);
           setStatus('Personal link copied.');
         })}>Copy personal link</button>
-        <button className={styles.primary} type="button" disabled={busy} onClick={() => void run(() => findMatches(personalLink))}>{busy ? 'Please wait…' : 'Check for photos'}</button>
+        <button className={styles.primary} type="button" disabled={busy} onClick={() => void run(() => findMatches(personalLink))}>{busy ? 'Checking photos…' : 'Check for photos'}</button>
         <button className={styles.secondary} type="button" disabled={busy} onClick={forget}>Delete registration</button>
       </div>
       {whatsappEnabled && (whatsappOptedIn ? <p>WhatsApp photo link requested.</p> : <details className={styles.disclosure}>
@@ -253,7 +275,7 @@ export default function GuestPhotoSearch({ token, downloadsEnabled, whatsappEnab
         <button className={styles.secondary} type="button" disabled={busy} onClick={clear}>{expired ? 'Start a new search' : 'End search and clear session'}</button>
       </div>
       {!expired && <>
-        {!result.photos.length && <p>No matches were found in the photos uploaded so far. Check back after the photographer finishes uploading.</p>}
+        {!result.photos.length && <p>No matching photos yet. This page checks for new matches automatically while it’s open.</p>}
         {downloadsEnabled && !!result.photos.length && <div className={styles.actions} style={{ marginBottom: 20 }}>
           <button className={styles.primary} type="button" disabled={busy} onClick={() => zip(result.photos.map(photo => photo.id))}>Download all</button>
           <button className={styles.secondary} type="button" disabled={busy || !selected.length} onClick={() => zip(selected)}>Download selected ({selected.length})</button>
