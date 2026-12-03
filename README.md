@@ -62,7 +62,7 @@ Guest QR codes use the public HTTPS URL from `NEXT_PUBLIC_SITE_URL` or, if that 
 
 1. Apply [the WhatsApp notifications migration](supabase/migrations/202611260009_guest_whatsapp_notifications.sql) if it is pending. Set `NEXT_PUBLIC_SITE_URL` to the live HTTPS site and `WHATSAPP_LINK_SECRET` to a private signing secret of at least 32 characters in the production environment. Generate it with `node -p "require('node:crypto').randomBytes(32).toString('hex')"` and redeploy. Keep the same signing secret so issued links continue working. Manual sending works without Meta API credentials.
 2. Guests enter their WhatsApp number with a country code and choose **Register and request WhatsApp link**. Guests with existing registrations can request WhatsApp delivery from their private photo link. In Studio, open the gallery, turn on guest sharing and face search, and enable guest downloads if guests should be able to save photos.
-3. After uploading and indexing photos, open **WhatsApp messages** in the gallery and select **WhatsApp guest**. When the guest has matches, Studio opens their WhatsApp chat with the private link. Review the draft in your business account and tap **Send**. You can also copy the draft and paste it into the guest's chat.
+3. Open **WhatsApp messages** in the gallery and select **WhatsApp guest** to open their chat. To include a private photo link, select **Prepare photo message** after indexing. Once a match is ready, select **Open WhatsApp with message**, review it and tap **Send**, or copy the draft into the chat.
 
 ### Automatic WhatsApp photo notifications
 

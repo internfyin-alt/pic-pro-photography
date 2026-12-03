@@ -39,3 +39,9 @@ export function allEventsShareUrl(token: string, env = process.env) {
 export function whatsappShareUrl(url: string, title: string) {
   return 'https://wa.me/?' + new URLSearchParams({ text: 'Find your photos from ' + title + ': ' + url });
 }
+
+export function guestWhatsAppUrl(phone: string) {
+  const normalized = phone.trim().replace(/[\s()-]/g, '');
+  if (!/^\+[1-9]\d{6,14}$/.test(normalized)) return null;
+  return 'https://wa.me/' + normalized.slice(1);
+}

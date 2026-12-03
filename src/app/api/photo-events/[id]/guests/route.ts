@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { guestMessagePageSize } from '@/lib/event-photos/constants';
 import { readyGuestMatches } from '@/lib/event-photos/recognition';
 import { dbRequired, dbResult, ownedEvent, photoActor, PhotoError, photoFailure, photoJson, sharedEvent, type PhotoDb } from '@/lib/event-photos/server';
+import { guestWhatsAppUrl } from '@/lib/event-photos/share-url';
 import { manualGuestPhotoLink, whatsappGuestLinksEnabled } from '@/lib/event-photos/whatsapp';
 
 type Context = { params: Promise<{ id: string }> };
@@ -35,6 +36,7 @@ export async function GET(request: Request, context: Context) {
         id: row.token_hash, name: row.guest_name,
         phone: row.whatsapp_opted_in_at ? row.phone : row.phone.replace(/\D/g, '').slice(-4),
         optedIn: !!row.whatsapp_opted_in_at, notified: !!row.whatsapp_sent_at,
+        chatUrl: row.whatsapp_opted_in_at ? guestWhatsAppUrl(row.phone) : null,
       })),
       total: response.count ?? 0,
       messagingConfigured: whatsappGuestLinksEnabled(),
@@ -56,8 +58,8 @@ export async function POST(request: Request, context: Context) {
     await sharedEvent(db, event.share_token);
     const guest = dbResult(await optedInGuest(db, event.id).eq('token_hash', input.data.id).maybeSingle());
     if (!guest) throw new PhotoError('This guest registration has expired or was removed.', 404);
-    const phone = guest.phone.trim().replace(/[\s()-]/g, '');
-    if (!/^\+[1-9]\d{6,14}$/.test(phone)) {
+    const chatUrl = guestWhatsAppUrl(guest.phone);
+    if (!chatUrl) {
       throw new PhotoError('This guest needs to register with a WhatsApp number that includes the country code.', 409);
     }
     const indexed = dbRequired(await db.from('event_photos').select('id').eq('event_id', event.id)
@@ -77,7 +79,7 @@ export async function POST(request: Request, context: Context) {
     const action = current.guest_downloads_enabled === false ? 'View' : 'View and download';
     const message = 'Hi ' + guest.guest_name + ', your PIC PRO photos from ' + current.title + ' are ready. ' +
       action + ' your matching photos using this private link:\n' + link;
-    const whatsappUrl = 'https://wa.me/' + phone.slice(1) + '?' + new URLSearchParams({ text: message });
+    const whatsappUrl = chatUrl + '?text=' + encodeURIComponent(message);
     return photoJson({ id: guest.token_hash, message, whatsappUrl });
   } catch (error) {
     return photoFailure(error);

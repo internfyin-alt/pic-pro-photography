@@ -6,7 +6,7 @@ import { photoMessage, photoRequest } from '@/lib/event-photos/client';
 import styles from '@/app/photo-sharing/sharing.module.css';
 import studio from '@/app/photo-sharing/studio/Studio.module.css';
 
-type Guest = { id: string; name: string; phone: string; optedIn: boolean; notified: boolean };
+type Guest = { id: string; name: string; phone: string; optedIn: boolean; notified: boolean; chatUrl: string | null };
 type GuestList = { guests: Guest[]; total: number; messagingConfigured: boolean };
 type Draft = { id: string; message: string; whatsappUrl: string };
 
@@ -43,23 +43,15 @@ export default function GuestMessages({ eventId, sharingEnabled, downloadsEnable
     setRefresh(value => value + 1);
   }
 
-  async function openWhatsApp(guest: Guest) {
-    const chat = window.open('about:blank', '_blank');
-    if (chat) {
-      chat.opener = null;
-      chat.document.title = 'Opening WhatsApp';
-      chat.document.body.textContent = 'Checking for matching photos…';
-    }
+  async function prepareMessage(guest: Guest) {
     setPreparing(guest.id);
     setDraft(undefined);
     setStatus('');
     try {
       const message = await photoRequest<Draft>(endpoint, 'POST', { id: guest.id });
       setDraft(message);
-      if (chat && !chat.closed) chat.location.replace(message.whatsappUrl);
-      else setStatus('Your message is ready. Select Open WhatsApp below to open the chat.');
+      setStatus('Photo message ready. Select Open WhatsApp with message to review and send it.');
     } catch (error) {
-      chat?.close();
       setStatus(guest.name + ' — ' + photoMessage(error));
     } finally {
       setPreparing(undefined);
@@ -71,7 +63,7 @@ export default function GuestMessages({ eventId, sharingEnabled, downloadsEnable
       <h2>WhatsApp messages</h2>
       <button type="button" className={styles.secondary} disabled={loading || !!preparing} onClick={() => load(0)}>Refresh guests</button>
     </div>
-    <p>Click WhatsApp guest to check their matches and open their chat. Review the private photo link and tap Send from your business account.</p>
+    <p>Open a guest’s chat directly, or prepare a message with their private photo link when matches are ready.</p>
     {!sharingEnabled && <p><a href="#studio-sharing">Turn on guest sharing</a> to prepare messages.</p>}
     {!downloadsEnabled && <p>Guests can view their matches. Enable downloads in <a href="#studio-details">Basic details</a> to let them save photos.</p>}
     {loading && <p role="status">Loading guests…</p>}
@@ -86,15 +78,19 @@ export default function GuestMessages({ eventId, sharingEnabled, downloadsEnable
             <div><strong>{guest.name}</strong><small>{guest.optedIn
               ? guest.phone + (guest.notified ? ' · Automatic alert sent' : '')
               : 'Number ending in ' + guest.phone + ' · WhatsApp link not requested'}</small></div>
-            {guest.optedIn && <button type="button" className={styles.secondary} disabled={!sharingEnabled || !list.messagingConfigured || !!preparing}
-              onClick={() => void openWhatsApp(guest)}>
-              {preparing === guest.id ? 'Checking for matches…' : 'WhatsApp guest'}
-            </button>}
+            {guest.chatUrl && <div className={styles.actions}>
+              <a href={guest.chatUrl} rel="noreferrer" className={styles.secondary}>WhatsApp guest</a>
+              <button type="button" className={styles.secondary} disabled={!sharingEnabled || !list.messagingConfigured || !!preparing}
+                onClick={() => void prepareMessage(guest)}>
+                {preparing === guest.id ? 'Checking for matches…' : 'Prepare photo message'}
+              </button>
+            </div>}
+            {guest.optedIn && !guest.chatUrl && <small>Ask this guest to register again with their full WhatsApp number and country code.</small>}
           </div>
           {draft?.id === guest.id && sharingEnabled && <div className={studio.messageDraft}>
             <p>{draft.message}</p>
             <div className={styles.actions}>
-              <a href={draft.whatsappUrl} target="_blank" rel="noopener noreferrer" className={styles.primary}>Open WhatsApp</a>
+              <a href={draft.whatsappUrl} rel="noreferrer" className={styles.primary}>Open WhatsApp with message</a>
               <button type="button" className={styles.secondary} onClick={async () => {
                 try {
                   await navigator.clipboard.writeText(draft.message);
