@@ -23,7 +23,13 @@ function photographerAuthStatus(error: AuthError, signup: boolean) {
     case 'email_provider_disabled':
     case 'signup_disabled': return 'signup-disabled';
     case 'over_email_send_rate_limit':
-    case 'over_request_rate_limit': return 'rate-limited';
+    case 'over_request_rate_limit':
+      console.warn('Photographer auth rate limit reached', {
+        operation: signup ? 'signup' : 'login',
+        code: error.code,
+        status: error.status,
+      });
+      return error.code === 'over_email_send_rate_limit' ? 'email-rate-limited' : 'rate-limited';
     case 'email_exists':
     case 'user_already_exists': return 'signup-failed';
     default:

@@ -14,6 +14,7 @@ const messages: Record<string, string> = {
   'invalid-email': 'Enter a valid email address.',
   'email-restricted': 'This email address is not allowed by the account service.',
   'signup-disabled': 'Photographer registration is paused. Existing photographers can still sign in.',
+  'email-rate-limited': 'The account service has reached its email sending limit. If you already received a confirmation link, use it to verify your account. Otherwise, try again later.',
   'rate-limited': 'Too many attempts. Wait a few minutes before trying again.',
   'signup-failed': 'Unable to create the account. If you already have a PIC PRO account, sign in below.',
   'login-failed': 'Unable to sign in. Try again or use the password reset link below.',
